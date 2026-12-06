@@ -1,6 +1,7 @@
 """Every tool called through a real MCP client: in-process, and over stdio."""
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -82,9 +83,11 @@ async def test_errors_are_results_not_crashes(site):
 
 async def test_all_tools_over_stdio(site, webquarry_home):
     serve_shop(site)
+    # Prefer the installed console script, the way MCP clients launch the server.
+    script = shutil.which("webquarry-mcp", path=str(Path(sys.executable).parent))
     params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "webquarry_mcp.server"],
+        command=script or sys.executable,
+        args=[] if script else ["-m", "webquarry_mcp.server"],
         env={**os.environ, "WEBQUARRY_HOME": str(webquarry_home)},
     )
     async with Client(params) as client:
