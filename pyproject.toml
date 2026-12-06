@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "webquarry-mcp"
+version = "0.1.0"
+description = "MCP server that lets AI agents scrape, crawl, map and adaptively extract web data."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "hoangnhat42" }]
+keywords = ["mcp", "web-scraping", "crawler", "markdown", "ai-agents"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet :: WWW/HTTP :: Indexing/Search",
+]
+dependencies = [
+  "scrapling[fetchers]>=0.5.2,<0.6",
+  "markdownify>=1.1",
+  "mcp>=2.3,<3",
+]
+
+[project.urls]
+Repository = "https://github.com/hoangnhat42/webquarry"
+
+[project.scripts]
+webquarry-mcp = "webquarry_mcp.server:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/webquarry_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["browser: needs a Chromium installed via `patchright install chromium`"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
