@@ -1,10 +1,9 @@
 """CSS/XPath extraction with adaptive relocation.
 
-The fingerprint fields and the similarity score follow Scrapling's adaptive feature
-(scrapling/parser.py and scrapling/core/utils/_utils.py, BSD-3-Clause,
-Copyright (c) 2024, Karim Shoair). Re-implemented here because the originals are
-private methods that do not expose the score, and because webquarry stores
-fingerprints as JSON in the user data directory.
+The fingerprint fields and the similarity score follow the design of Scrapling's
+adaptive feature (BSD-3-Clause, Copyright (c) 2024, Karim Shoair). This is an
+independent implementation on lxml; fingerprints are stored as JSON in the user
+data directory.
 """
 
 from __future__ import annotations
@@ -17,8 +16,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from lxml import etree
-from scrapling.parser import Selector
 
+from . import dom
 from .fetch import Robots, WebquarryError, _text, error, get, home, http_session, validate_url
 
 
@@ -116,7 +115,7 @@ def relocate(root, orig: dict[str, Any], min_score: float) -> tuple[list, float]
     return (best, best_score) if best_score >= min_score else ([], best_score)
 
 
-def suggest_selector(page: Selector, elements: list, expected: int) -> tuple[str, list]:
+def suggest_selector(root, elements: list, expected: int) -> tuple[str, list]:
     """A short CSS selector for the relocated element, plus the elements it selects.
 
     When the original selector matched a list of `expected` elements, a class-based selector
@@ -133,19 +132,18 @@ def suggest_selector(page: Selector, elements: list, expected: int) -> tuple[str
         candidates.append(el.tag + "".join(f".{c}" for c in classes))
     for css in candidates:
         try:
-            matched = [m._root for m in page.css(css)]
-        except Exception:  # noqa: S112 - class names that are not valid CSS identifiers
-            continue
+            matched = dom.css(root, css)
+        except dom.SelectorError:
+            continue  # class names that are not valid CSS identifiers
         if el in matched and len(matched) == want:
             return css, matched
-    return str(Selector(root=el, url=page.url).generate_css_selector), elements
+    return dom.css_path(el), elements
 
 
-def _value(el: Selector, attribute: str | None) -> str | None:
+def _value(el, attribute: str | None) -> str | None:
     if attribute:
-        v = el.attrib.get(attribute)
-        return None if v is None else str(v)
-    return " ".join(str(el.get_all_text(separator=" ")).split())
+        return el.get(attribute)
+    return dom.text(el)
 
 
 def _key(spec: dict[str, Any]) -> str:
@@ -155,7 +153,7 @@ def _key(spec: dict[str, Any]) -> str:
 def run_selectors(
     html: str, url: str | None, selectors: list[dict[str, Any]], adaptive: bool, min_score: float
 ) -> dict[str, Any]:
-    page = Selector(html, url=url or "")
+    page = dom.parse(html)
     store = FingerprintStore(site_key(url))
     saved = store.load()
     changed = False
@@ -177,26 +175,25 @@ def run_selectors(
             )
             continue
         try:
-            found = page.css(spec["css"]) if spec.get("css") else page.xpath(spec["xpath"])
-        except Exception as e:
-            out["error"] = error("invalid_selector", f"{e.__class__.__name__}: {e}"[:300])
+            found = dom.css(page, spec["css"]) if spec.get("css") else dom.xpath(page, spec["xpath"])
+        except dom.SelectorError as e:
+            out["error"] = error("invalid_selector", str(e)[:300])
             continue
-        elements = [m for m in found if isinstance(getattr(m, "_root", None), etree._Element)]
-        if not elements and found:  # ::text, ::attr(), text(), @href select strings, not elements
-            out["values"] = [str(v.get() if isinstance(v, Selector) else v) for v in found]
+        elements = [m for m in found if isinstance(m, etree._Element)]
+        if not elements and found:  # ::text, ::attr(), text(), @href, count() select values
+            out["values"] = [str(v) for v in found]
             out["count"] = len(out["values"])
             continue
         key = _key(spec)
         if elements:
             if adaptive:
-                saved[key] = {**fingerprint(elements[0]._root), "count": len(elements)}
+                saved[key] = {**fingerprint(elements[0]), "count": len(elements)}
                 changed = True
         elif adaptive and key in saved:
-            roots, score = relocate(page._root, saved[key], min_score)
+            roots, score = relocate(page, saved[key], min_score)
             out["score"] = score
             if roots:
-                css, roots = suggest_selector(page, roots, saved[key].get("count", 1))
-                elements = [Selector(root=r, url=page.url) for r in roots]
+                css, elements = suggest_selector(page, roots, saved[key].get("count", 1))
                 out["relocated"] = True
                 out["suggested_selector"] = css
             else:

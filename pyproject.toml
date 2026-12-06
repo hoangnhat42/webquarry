@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "webquarry-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server that lets AI agents scrape, crawl, map and adaptively extract web data."
 readme = "README.md"
 license = "MIT"
@@ -22,9 +22,14 @@ classifiers = [
   "Topic :: Internet :: WWW/HTTP :: Indexing/Search",
 ]
 dependencies = [
-  "scrapling[fetchers]>=0.5.2,<0.6",
+  "certifi",
+  "curl-cffi>=0.17,<1",
+  "cssselect>=1.2",
+  "lxml>=5",
   "markdownify>=1.1",
   "mcp>=2.3,<3",
+  "patchright>=1.50",
+  "protego>=0.3",
 ]
 
 [project.urls]

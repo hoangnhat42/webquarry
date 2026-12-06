@@ -19,30 +19,42 @@ from .fetch import (
 )
 
 MODES = ("tls", "browser")
-
-
-def browser_session(timeout: float, wait_selector: str | None):
-    """Scrapling stealth session with webquarry's safer defaults."""
-    from scrapling.fetchers import AsyncStealthySession
-
-    session = AsyncStealthySession(
-        headless=True,
-        google_search=False,  # no fake Google referer
-        timeout=int(timeout * 1000),
-        wait_selector=wait_selector,
-        network_idle=False,
-    )
-    # Scrapling forces ignore_https_errors=True after applying user options, so the public
-    # API cannot turn it off. Restore certificate checking before the browser starts.
-    session._context_options["ignore_https_errors"] = False
-    return session
+# Chromium flags: hide the automation switch and skip first-run work. patchright already removes
+# the CDP leaks (Runtime.enable, navigator.webdriver) that give plain Playwright away.
+BROWSER_ARGS = [
+    "--disable-blink-features=AutomationControlled",
+    "--no-first-run",
+    "--no-default-browser-check",
+]
 
 
 async def _fetch_browser(url: str, timeout: float, wait_selector: str | None) -> tuple[int, str, str, str]:
+    """Load `url` in a fresh headless Chromium and return (status, final_url, html, content_type).
+
+    Certificates are verified (ignore_https_errors=False) and no Referer is set.
+    """
+    from patchright.async_api import async_playwright
+
+    ms = int(timeout * 1000)
     try:
-        session = browser_session(timeout, wait_selector)
-        async with session:
-            page = await session.fetch(url)
+        async with async_playwright() as pw:
+            # channel="chromium" runs the full browser in new headless mode, not headless-shell.
+            browser = await pw.chromium.launch(headless=True, channel="chromium", args=BROWSER_ARGS)
+            try:
+                probe = await browser.new_page()
+                ua = (await probe.evaluate("navigator.userAgent")).replace("HeadlessChrome", "Chrome")
+                await probe.close()
+                context = await browser.new_context(ignore_https_errors=False, user_agent=ua)
+                page = await context.new_page()
+                response = await page.goto(url, timeout=ms, wait_until="load")
+                if wait_selector:
+                    await page.wait_for_selector(wait_selector, timeout=ms)
+                body = await page.content()
+                status = response.status if response else 200
+                headers = await response.all_headers() if response else {}
+                final_url = page.url
+            finally:
+                await browser.close()
     except Exception as e:
         msg = str(e) or e.__class__.__name__
         missing = ("Executable doesn't exist", "executable path not found", "playwright install")
@@ -56,9 +68,7 @@ async def _fetch_browser(url: str, timeout: float, wait_selector: str | None) ->
             raise WebquarryError("tls_error", msg.splitlines()[0][:300]) from e
         code = "timeout" if "Timeout" in msg else "browser_error"
         raise WebquarryError(code, msg.splitlines()[0][:300]) from e
-    headers = {k.lower(): v for k, v in dict(page.headers or {}).items()}
-    body = page.body.decode(page.encoding or "utf-8", errors="replace")
-    return page.status, str(page.url), body, str(headers.get("content-type", "text/html")).lower()
+    return status, final_url, body, str(headers.get("content-type", "text/html")).lower()
 
 
 async def stealth_fetch(
@@ -86,7 +96,7 @@ async def stealth_fetch(
         if mode == "tls":
             async with http_session(timeout, impersonate="chrome") as session:
                 r = await get(session, url)
-            status, final_url, body, ctype = r.status, str(r.url), _text(r), content_type(r)
+            status, final_url, body, ctype = r.status, r.url, _text(r), content_type(r)
         else:
             status, final_url, body, ctype = await _fetch_browser(url, timeout, wait_selector)
         result = build_page(url, status, final_url, body, ctype, formats, sanitize_for_ai, max_chars)

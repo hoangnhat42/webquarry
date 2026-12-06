@@ -2,7 +2,7 @@
 
 ## Scrapling
 
-`src/webquarry_mcp/extract.py` re-implements the adaptive fingerprint and similarity scoring of Scrapling (https://github.com/D4Vinci/Scrapling). webquarry also depends on Scrapling at runtime.
+The adaptive fingerprint fields and similarity scoring in `src/webquarry_mcp/extract.py` follow the design of Scrapling (https://github.com/D4Vinci/Scrapling). webquarry does not depend on Scrapling at runtime.
 
 ```text
 BSD 3-Clause License

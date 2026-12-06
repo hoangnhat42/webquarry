@@ -133,9 +133,7 @@ async def site_map(
                     r = await get(session, url)
                     body = _text(r)
                     if r.status < 400 and is_html(content_type(r), body):
-                        page = build_page(
-                            url, r.status, str(r.url), body, content_type(r), ["links"], True, 1
-                        )
+                        page = build_page(url, r.status, r.url, body, content_type(r), ["links"], True, 1)
                         found.setdefault(normalize_url(url), "html")
                         for link in page.get("links", []):
                             if in_scope(link, root_host, include_subdomains) and not ASSET_EXT.search(
@@ -267,7 +265,7 @@ async def crawl(
                 body = _text(r)
                 page = finish(
                     build_page(
-                        url, r.status, str(r.url), body, content_type(r),
+                        url, r.status, r.url, body, content_type(r),
                         ["markdown", "links", "metadata"], sanitize_for_ai, 10**9,
                     ),
                     body,

@@ -120,3 +120,36 @@ async def test_plain_text_and_binary(site):
     site.add("/a.bin", b"\x00\x01", ctype="application/octet-stream")
     assert (await scrape(site.url("/a.txt")))["markdown"] == "just text"
     assert (await scrape(site.url("/a.bin")))["error"]["code"] == "unsupported_content_type"
+
+
+async def test_redirect_to_private_address_is_refused(site):
+    # The first URL may be local on purpose, but a redirect must not lead into the private network.
+    site.add("/go", "", status=302, headers={"Location": site.url("/secret")})
+    site.add("/secret", "<p>internal</p>")
+    r = await scrape(site.url("/go"), respect_robots=False)
+    assert r["error"]["code"] == "network_error" and "internal IP" in r["error"]["message"]
+    assert "/secret" not in site.hits
+
+
+async def test_oversized_response_is_refused(site, monkeypatch):
+    from webquarry_mcp import fetch
+
+    monkeypatch.setattr(fetch, "MAX_BYTES", 10_000)
+    site.add("/big", "<p>" + "x" * 50_000 + "</p>")
+    r = await scrape(site.url("/big"), respect_robots=False)
+    assert r["error"]["code"] == "too_large"
+
+
+async def test_meta_charset_is_honoured(site):
+    body = '<html><head><meta charset="windows-1252"><title>Caf\xe9</title></head><body>na\xefve</body>'
+    site.add("/", body.encode("cp1252"), ctype="text/html")
+    r = await scrape(site.url("/"), respect_robots=False)
+    assert r["title"] == "Caf\xe9" and "na\xefve" in r["markdown"]
+
+
+def test_http_session_verifies_with_current_ca_bundle():
+    import certifi
+
+    from webquarry_mcp.fetch import http_session
+
+    assert http_session(5).verify == certifi.where()

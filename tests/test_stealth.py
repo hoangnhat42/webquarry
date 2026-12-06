@@ -2,7 +2,8 @@ import os
 
 import pytest
 
-from webquarry_mcp.stealth import browser_session, stealth_fetch
+from webquarry_mcp.fetch import scrape
+from webquarry_mcp.stealth import stealth_fetch
 
 pytestmark = pytest.mark.anyio
 
@@ -61,10 +62,24 @@ async def test_blocked_hint_points_to_browser(site):
     assert r["error"]["code"] == "blocked" and "mode='browser'" in r["error"]["message"]
 
 
-def test_browser_session_verifies_tls_and_sends_no_google_referer():
-    s = browser_session(10, None)
-    assert s._context_options["ignore_https_errors"] is False
-    assert s._config.google_search is False
+async def test_self_signed_certificate_is_rejected(https_site):
+    https_site.add("/", PAGE)
+    for r in (
+        await scrape(https_site.url("/"), respect_robots=False),
+        await stealth_fetch(https_site.url("/"), mode="tls", respect_robots=False),
+    ):
+        assert r["error"]["code"] == "network_error"
+        assert "certificate" in r["error"]["message"].lower()
+    assert "/" not in https_site.hits
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_browser_mode_rejects_self_signed_certificate(https_site):
+    https_site.add("/", PAGE)
+    r = await stealth_fetch(https_site.url("/"), mode="browser", respect_robots=False, timeout=20)
+    assert r["error"]["code"] == "tls_error", r["error"]
+    assert "/" not in https_site.hits
 
 
 async def test_browser_mode_without_browser_is_a_structured_error(site, monkeypatch, tmp_path):
@@ -86,3 +101,5 @@ async def test_browser_mode_renders_javascript(site):
     assert "rendered by js" in r["markdown"]
     assert site.referers[site.hits.index("/")] is None
     assert not any("google" in (ref or "") for ref in site.referers)
+    ua = site.user_agents[site.hits.index("/")]
+    assert "Chrome/" in ua and "Headless" not in ua

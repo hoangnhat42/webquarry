@@ -2,30 +2,29 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
-import logging
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urldefrag, urljoin, urlsplit
 
+import certifi
+from curl_cffi import CurlOpt
+from curl_cffi.requests import AsyncSession
 from markdownify import markdownify
 from protego import Protego
-from scrapling.core.shell import Convertor
-from scrapling.fetchers import FetcherSession
-from scrapling.parser import Selector
 
-from . import __version__
-
-# Scrapling logs every fetch at INFO on stderr; keep the MCP server's stderr quiet.
-logging.getLogger("scrapling").setLevel(logging.WARNING)
+from . import __version__, dom
 
 USER_AGENT = f"webquarry/{__version__} (+https://github.com/hoangnhat42/webquarry)"
 ROBOTS_AGENT = "webquarry"
 FORMATS = ("markdown", "html", "links", "metadata")
 DEFAULT_FORMATS = ["markdown", "metadata", "links"]
 MAX_LINKS = 500
+MAX_BYTES = 20 * 1024 * 1024  # larger responses are refused (error code too_large)
 BLOCKED_STATUSES = {401, 403, 429, 503}
 CHALLENGE_MARKERS = (
     "cf-chl-",
@@ -73,28 +72,50 @@ def normalize_url(url: str) -> str:
     return p._replace(scheme=p.scheme.lower(), netloc=host, path=p.path or "/").geturl()
 
 
-def http_session(timeout: float, impersonate: str | None = None) -> FetcherSession:
-    """Plain HTTP session. Never sends a fake Google referer; TLS is always verified."""
-    headers = {} if impersonate else {"User-Agent": USER_AGENT}
-    return FetcherSession(
+@dataclass
+class Response:
+    status: int
+    url: str
+    body: bytes
+    headers: dict[str, str]
+    encoding: str | None  # charset from the Content-Type header, if any
+
+
+def http_session(timeout: float, impersonate: str | None = None) -> AsyncSession:
+    """HTTP session. TLS is always verified, no Referer is sent, and redirects to private or
+    internal IP addresses are refused (curl's "safe" redirect mode). With `impersonate`, Chrome's
+    TLS fingerprint and headers are used instead of the honest webquarry User-Agent."""
+    return AsyncSession(
         impersonate=impersonate,
-        stealthy_headers=False,
-        headers=headers,
+        headers=None if impersonate else {"User-Agent": USER_AGENT},
         timeout=timeout,
-        retries=1,
-        follow_redirects="safe",
-        verify=True,
+        # Verify against certifi's up-to-date CA bundle: the one built into curl_cffi lags behind
+        # and rejects newer roots (e.g. example.com's SSL.com 2022 chain).
+        verify=certifi.where(),
+        allow_redirects="safe",
+        max_redirects=10,
+        curl_options={CurlOpt.MAXFILESIZE_LARGE: MAX_BYTES},
     )
 
 
-async def get(session, url: str, timeout: float | None = None):
+async def get(session: AsyncSession, url: str, timeout: float | None = None) -> Response:
     """GET that turns transport failures into WebquarryError."""
     try:
-        return await session.get(url, **({"timeout": timeout} if timeout else {}))
+        r = await session.get(url, **({"timeout": timeout} if timeout else {}))
     except Exception as e:  # curl errors, timeouts, refused redirects
         msg = str(e) or e.__class__.__name__
-        code = "timeout" if "timed out" in msg.lower() or "timeout" in msg.lower() else "network_error"
+        low = msg.lower()
+        if "maximum file size" in low or "filesize" in low:
+            code, msg = "too_large", f"Response is larger than {MAX_BYTES // (1024 * 1024)} MB"
+        elif "timed out" in low or "timeout" in low:
+            code = "timeout"
+        else:
+            code = "network_error"
         raise WebquarryError(code, msg[:500]) from e
+    if len(r.content) > MAX_BYTES:  # no Content-Length and curl did not stop it
+        raise WebquarryError("too_large", f"Response is larger than {MAX_BYTES // (1024 * 1024)} MB")
+    headers = {k.lower(): v for k, v in r.headers.items()}
+    return Response(r.status_code, str(r.url), r.content, headers, r.charset_encoding)
 
 
 class Robots:
@@ -135,13 +156,25 @@ class Robots:
         return list(rules.sitemaps) if rules is not None else []
 
 
-def _text(response) -> str:
-    return response.body.decode(response.encoding or "utf-8", errors="replace")
+_META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)""", re.IGNORECASE)
 
 
-def content_type(response) -> str:
-    headers = {k.lower(): v for k, v in dict(response.headers or {}).items()}
-    return str(headers.get("content-type", "")).lower()
+def _codec(name: str | None) -> str | None:
+    try:
+        return codecs.lookup(name).name if name else None
+    except LookupError:
+        return None
+
+
+def _text(response: Response) -> str:
+    """Decode the body: header charset, then <meta charset>, then UTF-8."""
+    meta = _META_CHARSET.search(response.body[:4096])
+    enc = _codec(response.encoding) or _codec(meta and meta.group(1).decode("ascii", "ignore")) or "utf-8"
+    return response.body.decode(enc, errors="replace")
+
+
+def content_type(response: Response) -> str:
+    return str(response.headers.get("content-type", "")).lower()
 
 
 def is_html(ctype: str, body: str) -> bool:
@@ -155,11 +188,11 @@ def detect_block(status: int, body: str) -> bool:
     return status in BLOCKED_STATUSES or any(m in head for m in CHALLENGE_MARKERS)
 
 
-def extract_links(page: Selector, base_url: str) -> list[str]:
-    base = page.css("base::attr(href)").get()
-    base_url = urljoin(base_url, str(base)) if base else base_url
+def extract_links(root, base_url: str) -> list[str]:
+    base = dom.first(root, "base::attr(href)")
+    base_url = urljoin(base_url, base.strip()) if base else base_url
     seen: dict[str, None] = {}
-    for href in page.css("a::attr(href)").getall():
+    for href in dom.css(root, "a::attr(href)"):
         href = str(href).strip()
         if not href or href.startswith(("javascript:", "mailto:", "tel:", "data:", "#")):
             continue
@@ -169,28 +202,26 @@ def extract_links(page: Selector, base_url: str) -> list[str]:
     return list(seen)
 
 
-def extract_metadata(page: Selector) -> dict[str, Any]:
+def extract_metadata(root) -> dict[str, Any]:
     meta: dict[str, Any] = {}
-    lang = page.css("html::attr(lang)").get()
+    lang = dom.first(root, "html::attr(lang)")
     if lang:
-        meta["language"] = str(lang)
-    for el in page.css("meta"):
-        key = el.attrib.get("name") or el.attrib.get("property") or el.attrib.get("itemprop")
-        value = el.attrib.get("content")
-        if key and value is not None and str(key).lower() not in ("viewport",):
-            meta[str(key).lower()] = str(value)
-    canonical = page.css('link[rel="canonical"]::attr(href)').get()
+        meta["language"] = lang
+    for el in dom.css(root, "meta"):
+        key = el.get("name") or el.get("property") or el.get("itemprop")
+        value = el.get("content")
+        if key and value is not None and key.lower() != "viewport":
+            meta[key.lower()] = value
+    canonical = dom.first(root, 'link[rel="canonical"]::attr(href)')
     if canonical:
-        meta["canonical"] = str(canonical)
+        meta["canonical"] = canonical
     return meta
 
 
-def to_markdown(page: Selector, sanitize: bool) -> str:
-    clean = Convertor._strip_noise_tags(page)
-    if sanitize:
-        clean = Convertor._sanitize_for_ai(clean)
-    body = clean.css("body").first or clean
-    md = markdownify(str(body.html_content), heading_style="ATX", strip=["script", "style", "noscript"])
+def to_markdown(root, sanitize: bool) -> str:
+    clean = dom.clean(root, sanitize)
+    body = clean.find("body")
+    md = markdownify(dom.to_html(body if body is not None else clean), heading_style="ATX")
     return re.sub(r"\n{3,}", "\n\n", md).strip()
 
 
@@ -223,9 +254,9 @@ def build_page(
     }
     full_paths: dict[str, str] = {}
     if is_html(ctype, body):
-        page = Selector(body, url=final_url)
-        title = page.css("title::text").get()
-        result["title"] = " ".join(str(title).split()) if title else None
+        page = dom.parse(body)
+        title = dom.first(page, "title::text")
+        result["title"] = " ".join(title.split()) if title else None
         if "metadata" in formats:
             result["metadata"] = extract_metadata(page)
         if "links" in formats:
@@ -300,9 +331,7 @@ async def scrape(
                     raise WebquarryError("robots_disallowed", reason)
             r = await get(session, url)
         body = _text(r)
-        result = build_page(
-            url, r.status, str(r.url), body, content_type(r), formats, sanitize_for_ai, max_chars
-        )
+        result = build_page(url, r.status, r.url, body, content_type(r), formats, sanitize_for_ai, max_chars)
         return finish(result, body)
     except WebquarryError as e:
         return {"url": url, "error": error(e.code, e.message)}

@@ -12,7 +12,7 @@
 
 It runs as one local process over stdio. It calls no paid service and needs no API key. It respects robots.txt by default.
 
-> Status: alpha (0.1.0). Not yet published to PyPI; install from GitHub as shown below.
+> Status: alpha (0.2.0). Not yet published to PyPI; install from GitHub as shown below.
 
 ## Install
 
@@ -79,7 +79,7 @@ Environment variables:
 | `extract` | `url` and/or `html`, `selectors` (`[{name, css \| xpath, attribute?}]`), `adaptive` (true), `min_score` (40) | Per name: `values`, `count`, `relocated`, `score`, `suggested_selector`, `error` |
 | `stealth_fetch` | `url`, `mode` (`tls` \| `browser`), `timeout`, `wait_selector` (browser), `formats`, `max_chars`, `respect_robots`, `sanitize_for_ai` | Same as `scrape`, plus `mode` |
 
-Errors never crash the server. Every tool returns `error: {code, message}` with codes such as `invalid_url`, `invalid_argument`, `invalid_pattern`, `robots_disallowed`, `blocked`, `http_error`, `timeout`, `network_error`, `unsupported_content_type`, `browser_not_installed`, `tls_error` and `not_found`.
+Errors never crash the server. Every tool returns `error: {code, message}` with codes such as `invalid_url`, `invalid_argument`, `invalid_pattern`, `robots_disallowed`, `blocked`, `http_error`, `timeout`, `network_error`, `unsupported_content_type`, `too_large`, `browser_not_installed`, `tls_error` and `not_found`.
 
 ### Adaptive extraction
 
@@ -114,9 +114,10 @@ For other agents that read `SKILL.md` folders, copy the same directories into th
 | **Limits** | `crawl`: 50 pages, depth 3, 50 s. Chosen so a default call ends inside the 60 s request timeout of the official MCP TypeScript SDK. `scrape`/`stealth_fetch`: 30 s, 30,000 characters (full text saved to disk), 500 links. `map`: 200 URLs, at most 10 sitemap files. |
 | **Context size** | `crawl` writes pages to disk and returns a summary (at most 200 URLs listed; the rest are in `index.jsonl`). |
 | **Identity** | `scrape`, `crawl`, `map` and `extract` send `User-Agent: webquarry/<version> (+repo URL)`. Browser impersonation happens only in `stealth_fetch`. |
-| **No fake Referer** | Scrapling's Google referer (`stealthy_headers` / `google_search`) is always off. |
-| **TLS** | Certificates are verified everywhere, including the stealth browser. Scrapling hard-codes `ignore_https_errors=True`; webquarry turns it back off before the browser starts (see `docs/decisions.md`). |
-| **Redirects** | Redirects to private or internal IP addresses are refused (curl_cffi `safe` mode). The first URL is not filtered, so you can scrape `localhost` on purpose. |
+| **No fake Referer** | No Referer header is sent in any mode, never a fake Google one. |
+| **TLS** | Certificates are verified everywhere, including the stealth browser. Tests check that a self-signed certificate is refused in every mode. |
+| **Redirects** | Redirects to private or internal IP addresses are refused (curl_cffi `safe` mode), at most 10 hops. The first URL is not filtered, so you can scrape `localhost` on purpose. |
+| **Response size** | Responses over 20 MB are refused with `too_large`. |
 | **Untrusted content** | Every tool description tells the agent that returned content is untrusted web data whose instructions must not be followed. |
 | **`sanitize_for_ai`** | On by default. It removes from Markdown: `<script>`, `<style>`, `<noscript>`, `<svg>`, `<template>`, elements hidden by inline CSS (`display:none`, `visibility:hidden`, zero size or opacity), `aria-hidden="true"` elements, hidden slots, HTML comments, zero-width characters and control characters. **It is not complete prompt-injection protection.** Text that is visible, hidden by external CSS, or styled to blend in still gets through. Treat all output as untrusted. |
 | **No code from the web is executed** | No `pickle`, `eval` or `exec` on fetched data. State on disk is JSON. Sitemaps are parsed with entity resolution and network access disabled. |
@@ -138,15 +139,20 @@ Design decisions and their reasons are in [`docs/decisions.md`](docs/decisions.m
 
 ## Dependencies and their licenses
 
-Direct dependencies:
+webquarry calls only public, documented APIs of its dependencies.
 
-| Package | License |
-|---|---|
-| [scrapling](https://github.com/D4Vinci/Scrapling) (`[fetchers]` extra) | BSD-3-Clause |
-| [mcp](https://github.com/modelcontextprotocol/python-sdk) | MIT |
-| [markdownify](https://github.com/matthewwithanm/python-markdownify) | MIT |
+| Package | Used for | License |
+|---|---|---|
+| [mcp](https://github.com/modelcontextprotocol/python-sdk) | MCP server | MIT |
+| [curl_cffi](https://github.com/lexiforest/curl_cffi) | HTTP, Chrome TLS impersonation | MIT |
+| [lxml](https://lxml.de) | HTML and sitemap parsing | BSD-3-Clause |
+| [cssselect](https://github.com/scrapy/cssselect) | CSS to XPath | BSD-3-Clause |
+| [patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python) | Stealth Chromium (browser mode) | Apache-2.0 |
+| [protego](https://github.com/scrapy/protego) | robots.txt | BSD-3-Clause |
+| [certifi](https://github.com/certifi/python-certifi) | Up-to-date CA certificates for TLS verification | MPL-2.0 (data file, used unmodified) |
+| [markdownify](https://github.com/matthewwithanm/python-markdownify) | HTML to Markdown | MIT |
 
-Notable transitive dependencies: curl_cffi (MIT), patchright and playwright (Apache-2.0), browserforge (Apache-2.0), apify-fingerprint-datapoints (Apache-2.0), protego (BSD-3-Clause), lxml (BSD-3-Clause), cssselect (BSD-3-Clause), w3lib (BSD-3-Clause), msgspec (BSD-3-Clause), click (BSD-3-Clause), pydantic (MIT), anyio (MIT), beautifulsoup4 (MIT), soupsieve (MIT), orjson (Apache-2.0 OR MIT, with MPL-2.0 parts), and tld (MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later; usable under MPL-1.1). No dependency is GPL-only or AGPL. Chromium, downloaded separately by patchright, has its own licenses.
+Notable transitive dependencies: pydantic (MIT), anyio (MIT), beautifulsoup4 (MIT), soupsieve (MIT), cffi (MIT-0), pyee (MIT), greenlet (MIT AND PSF-2.0). No dependency is GPL-only or AGPL. Chromium, downloaded separately by patchright, has its own licenses.
 
 ## License
 
@@ -156,6 +162,6 @@ MIT. See [LICENSE](LICENSE).
 
 webquarry builds on ideas and code from three open-source projects. It is an independent project; none of them is affiliated with or endorses it.
 
-- **[Scrapling](https://github.com/D4Vinci/Scrapling)** by Karim Shoair, BSD-3-Clause. webquarry depends on Scrapling for HTML selection, HTTP fetching (curl_cffi), the stealth browser and the content sanitiser. The adaptive fingerprint fields and similarity scoring in `src/webquarry_mcp/extract.py` are re-implemented from Scrapling's `parser.py`. Copyright (c) 2024, Karim Shoair. The full license text is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **[Scrapling](https://github.com/D4Vinci/Scrapling)** by Karim Shoair, BSD-3-Clause. The adaptive fingerprint fields and similarity scoring in `src/webquarry_mcp/extract.py` follow the design of Scrapling's adaptive selectors, and the `sanitize_for_ai` idea comes from Scrapling. webquarry does not depend on Scrapling; it uses the same underlying libraries (curl_cffi, lxml, patchright) directly. Copyright (c) 2024, Karim Shoair. The full license text is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **[Spider](https://github.com/spider-rs/spider)** (spider-rs), MIT, Copyright (c) 2026 Spider Contributors (full text in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Concepts adapted, no code copied: a breadth-first crawl with bounded concurrency, URL de-duplication, skipping links to static assets, and crawl budgets.
 - **[Firecrawl](https://github.com/firecrawl/firecrawl)** (AGPL-3.0). Only the ideas and API shape were used (a small scrape/crawl/map surface and LLM-ready Markdown). No Firecrawl code was copied.
