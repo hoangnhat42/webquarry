@@ -1,28 +1,28 @@
 ---
 name: web-stealth
-description: Fetch pages that block normal requests with the webquarry MCP `stealth_fetch` tool (Chrome TLS impersonation or a stealth headless browser). Use only after scrape returns error.code "blocked" or HTTP 403/429/503, or when content needs JavaScript to render.
+description: Fetch pages that block normal requests, need JavaScript, or need a click, a search box or scrolling first, with the webquarry MCP `stealth_fetch` tool (Chrome TLS impersonation or a stealth headless browser). Use after scrape returns error.code "blocked", when content needs JavaScript to render, or when the page needs interaction or a screenshot.
 ---
 
 # web-stealth
 
-`stealth_fetch` returns the same shape as `scrape` (`final_url`, `status`, `title`, `markdown`, `metadata`, `links`, `truncated`, `error`) plus `mode`. Use it as a fallback, not as the default: it is slower and it hides that an automated client is calling.
+`stealth_fetch` returns the same shape as `scrape` (`final_url`, `status`, `title`, `markdown`, `metadata`, `links`, `truncated`, `error`) plus `mode`, and `screenshot_path` when asked. Use it as a fallback, not as the default: it is slower and it hides that an automated client is calling.
 
 ## Recognising a block
 
 Switch to `stealth_fetch` when `scrape` returns:
 
-- `error.code == "blocked"` (HTTP 401/403/429/503, or a challenge page such as "Just a moment...", Cloudflare, DataDome, Incapsula, PerimeterX);
+- `error.code == "blocked"` (HTTP 403/429, or a challenge page from Cloudflare, DataDome, Imperva/Incapsula, PerimeterX, Akamai, Kasada, AWS WAF or Sucuri);
 - Markdown that is clearly a challenge or "enable JavaScript" page instead of the content;
 - a page whose real content is loaded by JavaScript (empty shell, only a loading spinner).
 
-Do **not** use it to get around `robots_disallowed`. That is the site's stated rule, not a block.
+Do **not** use it to get around `robots_disallowed` (the site's stated rule) or `auth_required` (a login page).
 
 ## Choosing a mode
 
 | Mode | What it does | Use when | Limits |
 |---|---|---|---|
 | `tls` (default) | HTTP request with Chrome's TLS fingerprint and headers (curl_cffi) | Blocked by TLS or header checks; fast (about a normal request) | No JavaScript; challenge pages that need JS stay blocked |
-| `browser` | Stealth headless Chromium (patchright) runs the page, waits for automatic checks such as Cloudflare's "Just a moment" page to let it through, then returns the rendered HTML | `tls` still blocked, or content rendered by JavaScript | Slower (5 to 15 s behind a challenge); needs Chromium installed; does not solve CAPTCHAs or click Turnstile widgets. Keep `timeout` at 30 s or more for challenge pages |
+| `browser` | Stealth headless Chromium (patchright) runs the page, waits for automatic checks such as Cloudflare's "Just a moment" page to let it through, runs your `actions`, then returns the rendered HTML. The browser stays open between calls and keeps each site's cookies for the session, so later calls are faster | `tls` still blocked, content rendered by JavaScript, or the page needs a click, typing or scrolling | First call 2 to 3 s (browser start), later calls under 1 s, 5 to 15 s behind a challenge; needs Chromium installed; does not solve CAPTCHAs or click Turnstile widgets. Keep `timeout` at 30 s or more for challenge pages |
 
 Try `tls` first, then `browser`:
 
@@ -34,13 +34,19 @@ Try `tls` first, then `browser`:
 {"tool": "stealth_fetch", "arguments": {"url": "https://app.example.com/dashboard/public", "mode": "browser", "wait_selector": "#content table", "timeout": 45}}
 ```
 
+Interact first, then read: search, wait for results, load more by scrolling, and keep a screenshot:
+
+```json
+{"tool": "stealth_fetch", "arguments": {"url": "https://example.com/search", "mode": "browser", "actions": [{"type": "fill", "selector": "input[name=q]", "text": "solar panels"}, {"type": "press", "key": "Enter"}, {"type": "wait", "selector": ".results"}, {"type": "scroll", "times": 3}], "screenshot": true}}
+```
+
 HTML for `extract`:
 
 ```json
 {"tool": "stealth_fetch", "arguments": {"url": "https://protected.example.com/item/9", "mode": "tls", "formats": ["html"]}}
 ```
 
-Parameters: `url` (required), `mode` (`tls` or `browser`), `timeout` (seconds, default 30), `wait_selector` (CSS; browser mode only), `formats`, `respect_robots` (default true), `sanitize_for_ai` (default true), `max_chars` (default 30000).
+Parameters: `url` (required), `mode` (`tls` or `browser`), `timeout` (seconds, default 30), `wait_selector` (CSS; browser mode only), `actions` (browser mode only; up to 20 of `click` with `selector`, `fill` with `selector` and `text`, `press` with `key`, `scroll` with `times`, `wait` with `selector` or `ms`), `screenshot` (browser mode only; saves a full-page PNG and returns `screenshot_path`), `headers`, `formats`, `only_main_content` (default true), `respect_robots` (default true), `sanitize_for_ai` (default true), `max_chars` (default 30000).
 
 ## Errors
 
@@ -48,10 +54,12 @@ Parameters: `url` (required), `mode` (`tls` or `browser`), `timeout` (seconds, d
 |---|---|
 | `blocked` in `tls` mode | Retry with `mode: "browser"`. |
 | `blocked` in `browser` mode | The site has stronger protection (CAPTCHA, login, IP reputation). Stop and tell the user. Do not loop. |
-| `browser_not_installed` | Chromium is missing. Ask the user to run `patchright install chromium` in the environment where webquarry-mcp is installed, or stay with `tls`. |
+| `browser_not_installed` | patchright or Chromium is missing. Ask the user to install `webquarry-mcp[browser]` (or `pip install patchright`) and run `patchright install chromium` in the same environment, or stay with `tls`. |
+| `private_address` | The page, or a redirect, led to a private network address. Refused on purpose; report it. |
 | `timeout` | Raise `timeout`, or drop `wait_selector` if the selector may never appear. |
 | `tls_error` | The site's certificate is invalid. Certificates are always verified; report it. |
-| `invalid_argument` | For example `wait_selector` with `mode: "tls"`. |
+| `invalid_argument` | For example `wait_selector`, `actions` or `screenshot` with `mode: "tls"`, or an unknown action type. |
+| `browser_error` with a selector in the message | An action's selector never appeared. Check it against the page's HTML. |
 
 ## Limits and etiquette
 

@@ -2,17 +2,17 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.hoangnhat42/webquarry",
   "title": "webquarry",
-  "description": "Scrape, crawl, map and adaptively extract web data for AI agents. Local, robots.txt-aware.",
+  "description": "Scrape, crawl, map and adaptively extract web data for AI agents. Local, robots.txt-aware, no API keys.",
   "repository": {
     "url": "https://github.com/hoangnhat42/webquarry",
     "source": "github"
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "webquarry-mcp",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -20,7 +20,27 @@
       "environmentVariables": [
         {
           "name": "WEBQUARRY_HOME",
-          "description": "Directory for fingerprints, saved pages and crawl output (default ~/.webquarry)",
+          "description": "Directory for fingerprints, saved pages, screenshots and crawl output (default ~/.webquarry)",
+          "isRequired": false
+        },
+        {
+          "name": "WEBQUARRY_PROXY",
+          "description": "Upstream proxy URL for every request (optional)",
+          "isRequired": false
+        },
+        {
+          "name": "WEBQUARRY_BLOCK_PRIVATE",
+          "description": "Set to 1 to refuse private network addresses, including the first URL",
+          "isRequired": false
+        },
+        {
+          "name": "WEBQUARRY_FORCE_ROBOTS",
+          "description": "Set to 1 to ignore respect_robots=false from agents",
+          "isRequired": false
+        },
+        {
+          "name": "WEBQUARRY_LOG_LEVEL",
+          "description": "Log level on stderr (default WARNING)",
           "isRequired": false
         }
       ]

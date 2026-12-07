@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import pytest
 
@@ -6,6 +7,16 @@ from webquarry_mcp.fetch import scrape
 from webquarry_mcp.stealth import stealth_fetch
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture(autouse=True)
+async def close_shared_browser():
+    """The browser is shared per event loop; each test has its own loop, so close it afterwards."""
+    yield
+    from webquarry_mcp.stealth import close_browsers
+
+    await close_browsers()
+
 
 PAGE = """<html><head><title>Stealth</title></head><body><h1>Hi</h1>
 <div id="late"></div>
@@ -127,3 +138,98 @@ async def test_browser_mode_reports_a_challenge_that_never_clears(site):
     site.add("/", INTERSTITIAL.replace("location.href = '/real'", "0"), status=403)
     r = await stealth_fetch(site.url("/"), mode="browser", timeout=4)
     assert r["error"]["code"] == "blocked"
+
+
+async def test_tls_mode_sends_accept_language_and_custom_headers(site):
+    site.add("/", PAGE)
+    await stealth_fetch(site.url("/"), mode="tls", respect_robots=False, headers={"X-Extra": "yes"})
+    sent = site.headers[-1]
+    assert sent["accept-language"].startswith("en-US") and sent["x-extra"] == "yes"
+
+
+async def test_browser_options_need_browser_mode():
+    r = await stealth_fetch("https://x.test/", mode="tls", actions=[{"type": "scroll"}])
+    assert r["error"]["code"] == "invalid_argument"
+    r = await stealth_fetch("https://x.test/", mode="browser", actions=[{"type": "explode"}])
+    assert r["error"]["code"] == "invalid_argument"
+
+
+async def test_missing_patchright_is_a_structured_error(site, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "patchright.async_api", None)
+    site.add("/", PAGE)
+    r = await stealth_fetch(site.url("/"), mode="browser", respect_robots=False)
+    assert r["error"]["code"] == "browser_not_installed" and "pip install patchright" in r["error"]["message"]
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_browser_blocks_other_private_hosts(site):
+    # The page lives on 127.0.0.1 (allowed: it is the page's own host); "localhost" is another
+    # private host, so the image request must be aborted before it reaches the server.
+    port = site.url("/").split(":")[2].rstrip("/")
+    site.add("/", f'<html><body><h1>Hi</h1><img src="http://localhost:{port}/secret.png"></body></html>')
+    r = await stealth_fetch(site.url("/"), mode="browser", respect_robots=False, timeout=20)
+    assert r["error"] is None and "/secret.png" not in site.hits
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_browser_respects_block_private_switch(site, monkeypatch):
+    monkeypatch.setenv("WEBQUARRY_BLOCK_PRIVATE", "1")
+    site.add("/", PAGE)
+    r = await stealth_fetch(site.url("/"), mode="browser", respect_robots=False, timeout=20)
+    assert r["error"]["code"] == "private_address" and "/" not in site.hits
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_browser_actions_screenshot_and_cookies(site):
+    site.add(
+        "/",
+        """<html><body><input id="q"><button id="go" onclick="document.getElementById('out').textContent =
+        'searched ' + document.getElementById('q').value">Go</button><p id="out"></p></body></html>""",
+        headers={"Set-Cookie": "session=abc; Path=/"},
+    )
+    actions = [{"type": "fill", "selector": "#q", "text": "llamas"}, {"type": "click", "selector": "#go"}]
+    r = await stealth_fetch(
+        site.url("/"), mode="browser", respect_robots=False, actions=actions, screenshot=True
+    )
+    assert r["error"] is None, r["error"]
+    assert "searched llamas" in r["markdown"]
+    assert Path(r["screenshot_path"]).read_bytes()[:4] == b"\x89PNG"
+    await stealth_fetch(site.url("/"), mode="browser", respect_robots=False)
+    assert "session=abc" in site.headers[-1].get("cookie", "")  # cookie kept between calls
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_crawl_and_extract_can_render_javascript(site):
+    from webquarry_mcp.crawl import crawl
+    from webquarry_mcp.extract import extract
+
+    js = """<html><body><div id="app"></div><script>
+    document.getElementById('app').innerHTML = '<a href="/two">two</a><p class="v">from js</p>'
+    </script></body></html>"""
+    site.add("/", js)
+    site.add("/two", "<html><body><p>second page</p></body></html>")
+    r = await crawl(site.url("/"), render="browser", respect_robots=False)
+    assert site.url("/two") in r["urls"]
+    r = await extract([{"name": "v", "css": ".v"}], url=site.url("/"), render="browser", respect_robots=False)
+    assert r["results"]["v"]["values"] == ["from js"]
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_browser_recovers_when_the_shared_browser_dies(site):
+    import asyncio
+
+    from webquarry_mcp import stealth
+
+    site.add("/", PAGE)
+    assert (await stealth_fetch(site.url("/"), mode="browser", respect_robots=False))["error"] is None
+    _, browser, _ = stealth._browsers[id(asyncio.get_running_loop())]
+    await browser.close()  # simulate a crash
+    r = await stealth_fetch(site.url("/"), mode="browser", respect_robots=False)
+    assert r["error"] is None and r["title"] == "Stealth"

@@ -1105,6 +1105,18 @@ crypto = [
 ]
 
 [[package]]
+name = "pypdf"
+version = "7.3.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1c/70/6318f3d9d1319228403230a14fc7ffca5b111f33cd1d3257bbc35154b1c2/pypdf-7.3.0.tar.gz", hash = "sha256:770c1297fdaf07e9a9070f835a7342cc3baf0addca7507c2dbc7bb06fa4efd3d", size = 7287270, upload-time = "2026-12-06T14:43:20.234Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b6/62/0194fc291a32e91697edb7634ea359dbd2bddc4dbc791e5d0259400f2518/pypdf-7.3.0-py3-none-any.whl", hash = "sha256:bbd889459bc177355eac656becfcfc17ea80f8e6f89d988326c9da360c1cd6eb", size = 436212, upload-time = "2026-12-06T14:43:18.492Z" },
+]
+
+[[package]]
 name = "pytest"
 version = "9.2.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1734,7 +1746,7 @@ wheels = [
 
 [[package]]
 name = "webquarry-mcp"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },
@@ -1744,12 +1756,18 @@ dependencies = [
     { name = "lxml" },
     { name = "markdownify" },
     { name = "mcp" },
-    { name = "patchright" },
     { name = "protego" },
+    { name = "pypdf" },
+]
+
+[package.optional-dependencies]
+browser = [
+    { name = "patchright" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "patchright" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -1759,15 +1777,18 @@ requires-dist = [
     { name = "certifi" },
     { name = "cssselect", specifier = ">=1.2" },
     { name = "curl-cffi", specifier = ">=0.17,<1" },
-    { name = "lxml", specifier = ">=5" },
+    { name = "lxml", specifier = ">=5.1" },
     { name = "markdownify", specifier = ">=1.1" },
     { name = "mcp", specifier = ">=2.3,<3" },
-    { name = "patchright", specifier = ">=1.50" },
+    { name = "patchright", marker = "extra == 'browser'", specifier = ">=1.50" },
     { name = "protego", specifier = ">=0.3" },
+    { name = "pypdf", specifier = ">=4" },
 ]
+provides-extras = ["browser"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "patchright", specifier = ">=1.50" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.8" },
 ]

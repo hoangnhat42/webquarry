@@ -1,0 +1,20 @@
+name: Live check
+
+# Weekly run against real sites: public bot-check pages and a redirecting site. Results drift as
+# sites and bot protection change, so this is kept out of the main CI.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - run: uv run python -m patchright install --with-deps chromium
+      - run: uv run python scripts/live_check.py >> "$GITHUB_STEP_SUMMARY"

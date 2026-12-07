@@ -18,9 +18,16 @@ class Site:
         self.hits: list[str] = []
         self.user_agents: list[str] = []
         self.referers: list[str | None] = []
+        self.headers: list[dict[str, str]] = []
 
     def add(self, path, body, status=200, ctype="text/html; charset=utf-8", headers=None):
         self.routes[path] = (status, ctype, body, headers or {})
+
+    def add_sequence(self, path, responses):
+        """Serve responses in order, then keep serving the last: [(status, body, headers), ...]."""
+        self.routes[path] = [
+            (st, "text/html; charset=utf-8", body, hdrs or {}) for st, body, hdrs in responses
+        ]
 
     def url(self, path="/"):
         return f"{self.base}{path}"
@@ -32,7 +39,11 @@ def _handler(site: Site):
             site.hits.append(self.path)
             site.user_agents.append(self.headers.get("User-Agent", ""))
             site.referers.append(self.headers.get("Referer"))
-            status, ctype, body, headers = site.routes.get(self.path, (404, "text/html", "<h1>404</h1>", {}))
+            site.headers.append({k.lower(): v for k, v in self.headers.items()})
+            route = site.routes.get(self.path, (404, "text/html", "<h1>404</h1>", {}))
+            if isinstance(route, list):
+                route = route.pop(0) if len(route) > 1 else route[0]
+            status, ctype, body, headers = route
             data = body.encode() if isinstance(body, str) else body
             self.send_response(status)
             self.send_header("Content-Type", ctype)
@@ -91,3 +102,13 @@ def webquarry_home(tmp_path, monkeypatch):
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def fresh_robots_cache():
+    """robots.txt is cached per origin across calls; tests reuse ports, so start clean."""
+    from webquarry_mcp import fetch
+
+    fetch._robots_cache.clear()
+    yield
+    fetch._robots_cache.clear()

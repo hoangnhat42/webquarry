@@ -57,5 +57,20 @@ def test_documented_parameters_exist(path):
             "css",
             "xpath",
             "attribute",
+            "http",  # render value
+            "batch_scrape",  # tool name
+            "delay_used",  # result fields
+            "items",
+            "screenshot_path",
+            "click",  # action types and their keys
+            "fill",
+            "press",
+            "scroll",
+            "wait",
+            "selector",
+            "text",
+            "key",
+            "times",
+            "ms",
         }
         assert names <= real, f"{path.parent.name}: unknown {names - real}"

@@ -81,3 +81,54 @@ def test_parse_edge_cases():
     assert dom.text(dom.parse(xhtml)) == "ok"
     assert dom.parse("").tag == "html"
     assert dom.text(dom.parse("<p>a<script>b</script><style>c</style> d</p>")) == "a d"
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "position:absolute;left:-9999px",
+        "text-indent:-9999px",
+        "color:#fff;background-color:#fff",
+        "font-size:1px",
+        "clip-path:inset(50%)",
+        "clip:rect(0 0 0 0)",
+        "transform:scale(0)",
+        "width:1px;height:1px;overflow:hidden",
+    ],
+)
+def test_style_hides_more_tricks(style):
+    assert dom.style_hides(style)
+
+
+@pytest.mark.parametrize(
+    "style", ["left:-10px", "font-size:12px", "color:#fff;background:#000", "transform:scale(0.9)"]
+)
+def test_style_keeps_visible_text(style):
+    assert not dom.style_hides(style)
+
+
+def test_clean_uses_style_blocks_classes_and_strips_invisible_characters():
+    root = dom.parse(
+        "<style>.x, #y {display:none} .h:hover{display:none} @media print{.p{display:none}}</style><body>"
+        '<p class="x">A</p><p id="y">B</p><p class="p">print-only rule</p><p class="h">hover rule</p>'
+        '<p class="sr-only">C</p><p class="d-none">D</p><p class="hidden md:block">wide screens</p>'
+        "<p>tag\U000e0041\U000e0042 bidi‮ok</p></body>"
+    )
+    out = dom.text(dom.clean(root, sanitize=True))
+    for gone in ("A", "B", "C", "D", "\U000e0041", "‮"):
+        assert gone not in out.split() and gone not in out
+    for kept in ("print-only rule", "hover rule", "wide screens", "tag", "bidiok"):
+        assert kept in out
+
+
+def test_main_content_falls_back_when_main_is_tiny():
+    root = dom.parse("<body><nav>N</nav><main>x</main><p>" + "real content " * 20 + "</p></body>")
+    picked = dom.text(dom.main_content(root))
+    assert "real content" in picked and "N" not in picked.split()
+
+
+def test_bare_table_rows_get_tbody():
+    root = dom.parse(
+        "<table><thead><tr><th>h</th></tr></thead><tr><td>1</td></tr><tr><td>2</td></tr></table>"
+    )
+    assert len(dom.css(root, "table > tbody > tr")) == 2 and len(dom.css(root, "thead > tr")) == 1

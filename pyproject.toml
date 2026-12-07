@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "webquarry-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "MCP server that lets AI agents scrape, crawl, map and adaptively extract web data."
 readme = "README.md"
 license = "MIT"
@@ -25,12 +25,16 @@ dependencies = [
   "certifi",
   "curl-cffi>=0.17,<1",
   "cssselect>=1.2",
-  "lxml>=5",
+  "lxml>=5.1",
   "markdownify>=1.1",
   "mcp>=2.3,<3",
-  "patchright>=1.50",
   "protego>=0.3",
+  "pypdf>=4",
 ]
+
+[project.optional-dependencies]
+# stealth_fetch(mode="browser"), crawl/extract render="browser"; then run `patchright install chromium`.
+browser = ["patchright>=1.50"]
 
 [project.urls]
 Repository = "https://github.com/hoangnhat42/webquarry"
@@ -39,7 +43,7 @@ Repository = "https://github.com/hoangnhat42/webquarry"
 webquarry-mcp = "webquarry_mcp.server:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = ["pytest>=8", "ruff>=0.8", "patchright>=1.50"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/webquarry_mcp"]

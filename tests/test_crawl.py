@@ -86,7 +86,7 @@ async def test_crawl_respects_robots(site):
     build_tree(site)
     site.add("/robots.txt", "User-agent: *\nDisallow: /private\n", ctype="text/plain")
     r = await crawl(site.url("/"))
-    assert site.url("/private/x") in r["robots_blocked"]
+    assert site.url("/private/x") in [b["url"] for b in r["robots_blocked"]]
     assert "/private/x" not in site.hits
     r2 = await crawl(site.url("/"), respect_robots=False)
     assert site.url("/private/x") in r2["urls"]
@@ -154,3 +154,72 @@ async def test_map_errors(site):
     assert (await site_map("nope"))["error"]["code"] == "invalid_url"
     r = await site_map(site.url("/"))  # nothing served: 404 home, no sitemap
     assert r["urls"] == [] and r["error"]["code"] == "http_error"
+
+
+def test_scope_ignores_www():
+    from webquarry_mcp.crawl import in_scope
+
+    assert in_scope("https://www.a.test/x", {"a.test"}, False)
+    assert in_scope("https://a.test/x", "www.a.test", False)
+    assert not in_scope("https://b.a.test/x", {"a.test"}, False)
+    assert in_scope("https://b.a.test/x", {"www.a.test"}, True)
+
+
+async def test_crawl_explains_a_robots_block(site):
+    build_tree(site)
+    site.add("/robots.txt", "User-agent: *\nDisallow: /\n", ctype="text/plain")
+    r = await crawl(site.url("/"))
+    assert r["pages_fetched"] == 0 and r["stop_reason"] == "robots_blocked"
+    assert "Disallowed by robots.txt" in r["warning"]
+
+
+async def test_crawl_honours_robots_crawl_delay(site):
+    site.add("/robots.txt", "User-agent: *\nCrawl-delay: 0.3\n", ctype="text/plain")
+    site.add("/", page("Home", "/a", "/b"))
+    site.add("/a", page("A"))
+    site.add("/b", page("B"))
+    started = time.monotonic()
+    r = await crawl(site.url("/"))
+    assert r["delay_used"] == 0.3 and r["pages_fetched"] == 3
+    assert time.monotonic() - started >= 0.6
+
+
+async def test_crawl_dedupes_tracking_params(site):
+    site.add("/", page("Home", "/a?utm_source=x", "/a", "/a?utm_medium=y"))
+    site.add("/a", page("A"))
+    await crawl(site.url("/"))
+    assert len([h for h in site.hits if h.startswith("/a")]) == 1
+
+
+async def test_crawl_retries_429_with_retry_after(site):
+    site.add("/", page("Home", "/slow"))
+    site.add_sequence("/slow", [(429, "busy", {"Retry-After": "1"}), (200, page("Slow"), None)])
+    r = await crawl(site.url("/"))
+    assert r["error_count"] == 0 and site.hits.count("/slow") == 2
+
+
+async def test_crawl_can_start_from_sitemap(site):
+    site.add("/", page("Home"))
+    site.add("/orphan", page("Orphan"))
+    site.add(
+        "/sitemap.xml", f"<urlset><url><loc>{site.url('/orphan')}</loc></url></urlset>", ctype="text/xml"
+    )
+    r = await crawl(site.url("/"), use_sitemap=True)
+    assert site.url("/orphan") in r["urls"]
+
+
+async def test_crawl_concurrency_one_still_completes(site):
+    build_tree(site)
+    r = await crawl(site.url("/"), concurrency=1)
+    assert r["pages_fetched"] == 8 and r["stop_reason"] == "completed"
+
+
+async def test_map_reports_lastmod(site):
+    site.add("/", page("Home"))
+    site.add(
+        "/sitemap.xml",
+        f"<urlset><url><loc>{site.url('/p')}</loc><lastmod>2026-12-01</lastmod></url></urlset>",
+        ctype="text/xml",
+    )
+    r = await site_map(site.url("/"))
+    assert {"url": site.url("/p"), "source": "sitemap", "lastmod": "2026-12-01"} in r["urls"]

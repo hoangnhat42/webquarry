@@ -16,7 +16,7 @@ HOME = """<html><head><title>Shop</title><meta name="description" content="Test 
 <h1>Shop</h1><a href="/p/1">One</a><a href="/p/2">Two</a>
 <div class="item" id="i1"><span class="price">$10</span></div></body></html>"""
 PRODUCT = "<html><head><title>P{n}</title></head><body><h1>Product {n}</h1></body></html>"
-TOOLS = {"scrape", "crawl", "map", "extract", "stealth_fetch"}
+TOOLS = {"scrape", "batch_scrape", "crawl", "map", "extract", "stealth_fetch", "read_saved"}
 
 
 def serve_shop(site):
@@ -37,8 +37,9 @@ async def exercise_all_tools(client, site):
     assert set(tools) == TOOLS
     for t in tools.values():
         assert "untrusted" in t.description
-        assert "robots.txt" in t.description
-        assert "respect_robots" in t.input_schema["properties"]
+        if t.name != "read_saved":  # reads local files only
+            assert "robots.txt" in t.description
+            assert "respect_robots" in t.input_schema["properties"]
 
     r = await call(client, "scrape", {"url": site.url("/")})
     assert r["error"] is None and r["title"] == "Shop" and "# Shop" in r["markdown"]
@@ -61,6 +62,17 @@ async def exercise_all_tools(client, site):
 
     r = await call(client, "stealth_fetch", {"url": site.url("/p/1"), "mode": "tls"})
     assert r["error"] is None and r["title"] == "P1"
+
+    r = await call(client, "batch_scrape", {"urls": [site.url("/p/1"), site.url("/p/2"), "nope"]})
+    assert [x.get("title") for x in r["results"]] == ["P1", "P2", None] and r["error_count"] == 1
+
+    r = await call(client, "crawl", {"start_url": site.url("/"), "max_pages": 2})
+    page = await call(client, "read_saved", {"path": r["output_dir"] + "/pages/00001.md"})
+    assert "# Shop" in page["content"] and page["next_offset"] is None
+    listing = await call(client, "read_saved", {"path": "crawls"})
+    assert listing["entries"][0]["path"] == r["output_dir"]
+    outside = await call(client, "read_saved", {"path": "/etc/hosts"})
+    assert outside["error"]["code"] == "invalid_argument"
 
 
 async def test_all_tools_in_process(site):
@@ -92,3 +104,60 @@ async def test_all_tools_over_stdio(site, webquarry_home):
     )
     async with Client(params) as client:
         await exercise_all_tools(client, site)
+
+
+def _post(url: str, token: str | None) -> tuple[int, str]:
+    import json
+    import urllib.error
+    import urllib.request
+
+    params = {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "t", "version": "1"},
+    }
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params}).encode()
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 - local test server
+            return r.status, r.read(4000).decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+def test_http_transport_requires_a_bearer_token(tmp_path):
+    import socket
+    import subprocess
+    import time
+
+    script = shutil.which("webquarry-mcp", path=str(Path(sys.executable).parent))
+    cmd = [script] if script else [sys.executable, "-m", "webquarry_mcp.server"]
+    env = {**os.environ, "WEBQUARRY_HOME": str(tmp_path)}
+    weak = subprocess.run(
+        [*cmd, "--http"], env={**env, "WEBQUARRY_HTTP_TOKEN": "short"}, capture_output=True, timeout=30
+    )
+    assert weak.returncode != 0 and b"WEBQUARRY_HTTP_TOKEN" in weak.stderr
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    token = "t" * 32
+    proc = subprocess.Popen([*cmd, "--http", "--port", str(port)], env={**env, "WEBQUARRY_HTTP_TOKEN": token})
+    try:
+        url = f"http://127.0.0.1:{port}/mcp"
+        for _ in range(100):
+            try:
+                status, _ = _post(url, None)
+                break
+            except OSError:
+                time.sleep(0.1)
+        assert status == 401
+        assert _post(url, "wrong" * 8)[0] == 401
+        status, text = _post(url, token)
+        assert status == 200 and "webquarry" in text
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)

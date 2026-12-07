@@ -1,4 +1,4 @@
-"""Site mapping (sitemaps + links) and a bounded breadth-first crawler."""
+"""Site mapping (sitemaps + links) and a bounded crawler with a worker pool."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -28,31 +29,34 @@ from .fetch import (
     http_session,
     is_html,
     normalize_url,
+    robots_on,
     validate_url,
 )
 
 # Links to these are not pages; skipping them saves requests (idea from Spider's link filter).
+# PDFs are not skipped: they are converted to text.
 ASSET_EXT = re.compile(
     r"\.(?:jpe?g|png|gif|webp|svg|ico|bmp|tiff?|avif|css|js|mjs|map|woff2?|ttf|otf|eot|"
-    r"mp[34]|m4a|wav|ogg|webm|mov|avi|mkv|pdf|zip|gz|tgz|rar|7z|tar|exe|dmg|apk|iso|bin|"
+    r"mp[34]|m4a|wav|ogg|webm|mov|avi|mkv|zip|gz|tgz|rar|7z|tar|exe|dmg|apk|iso|bin|"
     r"docx?|xlsx?|pptx?|csv|json|xml|rss|atom)$",
     re.IGNORECASE,
 )
 MAX_SITEMAPS = 10
 SUMMARY_URL_LIMIT = 200
+MAX_RETRY_WAIT = 30.0
 
 
 def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 
 
-def in_scope(url: str, root_host: str, include_subdomains: bool) -> bool:
-    host = _host(url)
-    if host == root_host:
-        return True
-    if include_subdomains:
-        base = root_host.removeprefix("www.")
-        return host == base or host.endswith("." + base)
+def in_scope(url: str, root_hosts: set[str] | str, include_subdomains: bool) -> bool:
+    """Same site as any root host. `www.` is ignored, so example.com and www.example.com match."""
+    host = _host(url).removeprefix("www.")
+    for root in {root_hosts} if isinstance(root_hosts, str) else root_hosts:
+        base = root.lower().removeprefix("www.")
+        if host == base or (include_subdomains and host.endswith("." + base)):
+            return True
     return False
 
 
@@ -63,8 +67,10 @@ def compile_patterns(patterns: list[str] | None) -> list[re.Pattern]:
         raise WebquarryError("invalid_pattern", f"Invalid regular expression: {e}") from e
 
 
-async def _sitemap_urls(session, sitemap_url: str, budget: list[int], limit: int) -> list[str]:
-    """Read one sitemap (or sitemap index) and return page URLs, fetching at most `budget` files."""
+async def _sitemap_urls(
+    session, sitemap_url: str, budget: list[int], limit: int
+) -> list[tuple[str, str | None]]:
+    """Read one sitemap (or sitemap index): [(url, lastmod)], fetching at most `budget` files."""
     if budget[0] <= 0:
         return []
     budget[0] -= 1
@@ -88,15 +94,20 @@ async def _sitemap_urls(session, sitemap_url: str, budget: list[int], limit: int
         return []
     if root is None:
         return []
-    locs = [str(t).strip() for t in root.xpath("//*[local-name()='loc']/text()")]
+    entries = []
+    for loc in root.xpath("//*[local-name()='loc']"):
+        lastmod = (
+            loc.getparent().xpath("./*[local-name()='lastmod']/text()") if loc.getparent() is not None else []
+        )
+        entries.append((str(loc.text or "").strip(), str(lastmod[0]).strip() if lastmod else None))
     if etree.QName(root).localname == "sitemapindex":
-        out: list[str] = []
-        for child in locs:
+        out: list[tuple[str, str | None]] = []
+        for child, _ in entries:
             if len(out) >= limit:
                 break
             out += await _sitemap_urls(session, child, budget, limit - len(out))
         return out
-    return locs
+    return entries
 
 
 async def site_map(
@@ -108,8 +119,9 @@ async def site_map(
 ) -> dict[str, Any]:
     try:
         url = validate_url(url)
+        respect_robots = robots_on(respect_robots)
         root_host = _host(url)
-        found: dict[str, str] = {}  # normalized url -> source
+        found: dict[str, dict[str, Any]] = {}  # normalized url -> entry
         sitemaps_used: list[str] = []
         async with http_session(timeout) as session:
             robots = Robots(session)
@@ -117,12 +129,15 @@ async def site_map(
             candidates = await robots.sitemaps(url) or [origin + "/sitemap.xml"]
             budget = [MAX_SITEMAPS]
             for sm in candidates:
-                urls = await _sitemap_urls(session, sm, budget, max_urls * 2)
-                if urls:
+                entries = await _sitemap_urls(session, sm, budget, max_urls * 2)
+                if entries:
                     sitemaps_used.append(sm)
-                for u in urls:
+                for u, lastmod in entries:
                     if u.startswith(("http://", "https://")) and in_scope(u, root_host, include_subdomains):
-                        found.setdefault(normalize_url(u), "sitemap")
+                        entry = {"url": u, "source": "sitemap"}
+                        if lastmod:
+                            entry["lastmod"] = lastmod
+                        found.setdefault(normalize_url(u), entry)
 
             page_note = None
             reason = await robots.check(url) if respect_robots else None
@@ -134,12 +149,13 @@ async def site_map(
                     body = _text(r)
                     if r.status < 400 and is_html(content_type(r), body):
                         page = build_page(url, r.status, r.url, body, content_type(r), ["links"], True, 1)
-                        found.setdefault(normalize_url(url), "html")
+                        scope = {root_host, _host(r.url)}
+                        found.setdefault(normalize_url(url), {"url": url, "source": "html"})
                         for link in page.get("links", []):
-                            if in_scope(link, root_host, include_subdomains) and not ASSET_EXT.search(
+                            if in_scope(link, scope, include_subdomains) and not ASSET_EXT.search(
                                 urlsplit(link).path
                             ):
-                                found.setdefault(normalize_url(link), "html")
+                                found.setdefault(normalize_url(link), {"url": link, "source": "html"})
                     else:
                         page_note = error("http_error", f"Start page returned HTTP {r.status}")
                 except WebquarryError as e:
@@ -147,11 +163,11 @@ async def site_map(
 
             # robots.txt is cached per origin, so filtering every URL is cheap.
             allowed = [
-                (u, s) for u, s in found.items() if not respect_robots or await robots.check(u) is None
+                e for e in found.values() if not respect_robots or await robots.check(e["url"]) is None
             ]
         return {
             "url": url,
-            "urls": [{"url": u, "source": s} for u, s in allowed[:max_urls]],
+            "urls": allowed[:max_urls],
             "count": min(len(allowed), max_urls),
             "total_found": len(allowed),
             "truncated": len(allowed) > max_urls,
@@ -193,6 +209,18 @@ def _prepare_output_dir(output_dir: str | None, host: str) -> Path:
     return out
 
 
+def _retry_after(headers: dict[str, str]) -> float:
+    value = headers.get("retry-after", "")
+    try:
+        return float(value)
+    except ValueError:
+        pass
+    try:
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError):
+        return 2.0
+
+
 async def crawl(
     start_url: str,
     max_pages: int = 50,
@@ -208,111 +236,168 @@ async def crawl(
     concurrency: int = 4,
     timeout: float = 15,
     on_progress: Callable[[int, int], Awaitable[None]] | None = None,
+    render: str = "http",
+    use_sitemap: bool = False,
+    only_main_content: bool = False,
 ) -> dict[str, Any]:
     started = time.monotonic()
+    respect_robots = robots_on(respect_robots)
     try:
         start_url = validate_url(start_url)
         include = compile_patterns(include_patterns)
         exclude = compile_patterns(exclude_patterns)
-        root_host = _host(start_url)
+        if render not in ("http", "browser"):
+            raise WebquarryError("invalid_argument", "render must be 'http' or 'browser'")
         out = _prepare_output_dir(output_dir, urlsplit(start_url).netloc)
     except WebquarryError as e:
         return {"start_url": start_url, "pages_fetched": 0, "error": error(e.code, e.message)}
 
     deadline = started + max_seconds
+    scope = {_host(start_url)}
     seen = {normalize_url(start_url)}
-    frontier = [start_url]
+    fetched_finals: set[str] = set()
     records: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
-    robots_blocked: list[str] = []
-    stop_reason = "completed"
-    limiter = _RateLimiter(delay)
-    sem = asyncio.Semaphore(max(1, concurrency))
+    robots_blocked: list[dict[str, str]] = []
+    hit = {"max_pages": False, "max_seconds": False, "max_depth": False}
+    workers = max(1, min(concurrency, 2 if render == "browser" else 16))
+    queue: asyncio.Queue[tuple[str, int]] = asyncio.Queue()
     index = (out / "index.jsonl").open("w", encoding="utf-8")
 
     def wanted(link: str) -> bool:
-        if not in_scope(link, root_host, include_subdomains) or ASSET_EXT.search(urlsplit(link).path):
+        if not in_scope(link, scope, include_subdomains) or ASSET_EXT.search(urlsplit(link).path):
             return False
         if include and not any(p.search(link) for p in include):
             return False
         return not any(p.search(link) for p in exclude)
 
+    def enqueue(link: str, depth: int) -> None:
+        key = normalize_url(link)
+        if key in seen or not wanted(link):
+            return
+        if depth > max_depth:
+            hit["max_depth"] = True
+            return
+        seen.add(key)
+        queue.put_nowait((link, depth))
+
     async with http_session(timeout) as session:
         robots = Robots(session)
+        if respect_robots:
+            # robots.txt Crawl-delay / Request-rate raise the delay (capped at 60 s), never lower it.
+            delay = max(delay, min(await robots.crawl_delay(start_url), 60.0))
+        limiter = _RateLimiter(delay)
+
+        async def fetch(url: str) -> tuple[int, str, str, str, bytes | None, dict[str, str]]:
+            for attempt in range(2):
+                await limiter.wait()
+                left = max(1.0, min(timeout, deadline - time.monotonic()))
+                if render == "browser":
+                    from .stealth import render_page
+
+                    status, final, body, ctype, _ = await render_page(url, left)
+                    return status, final, body, ctype, None, {}
+                r = await get(session, url, timeout=left)
+                if r.status in (429, 503) and attempt == 0:
+                    wait = min(_retry_after(r.headers), MAX_RETRY_WAIT)
+                    if time.monotonic() + wait < deadline - 1:
+                        await asyncio.sleep(wait)
+                        continue
+                return r.status, r.url, _text(r), content_type(r), r.body, r.headers
+            raise AssertionError("unreachable")
 
         async def visit(url: str, depth: int) -> list[str]:
-            async with sem:
-                if time.monotonic() >= deadline or len(records) >= max_pages:
+            if time.monotonic() >= deadline:
+                hit["max_seconds"] = True
+                return []
+            if len(records) >= max_pages:
+                hit["max_pages"] = True
+                return []
+            if respect_robots:
+                reason = await robots.check(url)
+                if reason:
+                    robots_blocked.append({"url": url, "reason": reason})
                     return []
-                if respect_robots:
-                    reason = await robots.check(url)
-                    if reason:
-                        robots_blocked.append(url)
-                        return []
-                if len(records) >= max_pages:
-                    return []
-                n = len(records) + 1
-                record: dict[str, Any] = {"url": url, "depth": depth}
-                records.append(record)  # reserve the slot before awaiting the network
-                await limiter.wait()
-                try:
-                    r = await get(session, url, timeout=max(1.0, min(timeout, deadline - time.monotonic())))
-                except WebquarryError as e:
-                    record["error"] = error(e.code, e.message)
-                    errors.append({"url": url, "error": record["error"]})
-                    index.write(json.dumps(record) + "\n")
-                    return []
-                body = _text(r)
-                page = finish(
-                    build_page(
-                        url, r.status, r.url, body, content_type(r),
-                        ["markdown", "links", "metadata"], sanitize_for_ai, 10**9,
-                    ),
-                    body,
-                )  # fmt: skip
-                file = f"pages/{n:05d}.md"
-                header = f"<!-- source: {page['final_url']} | status: {page['status']} -->\n\n"
-                (out / file).write_text(header + page.get("markdown", ""), encoding="utf-8")
-                record.update(
-                    file=file,
-                    final_url=page["final_url"],
-                    status=page["status"],
-                    title=page["title"],
-                    description=page.get("metadata", {}).get("description"),
-                    error=page["error"],
-                )
-                if page["error"]:
-                    errors.append({"url": url, "error": page["error"]})
+            if len(records) >= max_pages:
+                hit["max_pages"] = True
+                return []
+            n = len(records) + 1
+            record: dict[str, Any] = {"url": url, "depth": depth}
+            records.append(record)  # reserve the slot before awaiting the network
+            try:
+                status, final_url, body, ctype, raw, _ = await fetch(url)
+            except WebquarryError as e:
+                record["error"] = error(e.code, e.message)
+                errors.append({"url": url, "error": record["error"]})
                 index.write(json.dumps(record) + "\n")
-                if on_progress:
-                    await on_progress(len(records), max_pages)
-                return page.get("links", []) if not page["error"] else []
+                return []
+            if depth == 0:  # follow a redirect of the start page, e.g. example.com -> www.example.com
+                scope.add(_host(final_url))
+            final_key = normalize_url(final_url)
+            seen.add(final_key)
+            if final_key in fetched_finals:
+                record.update(final_url=final_url, status=status, duplicate=True, error=None)
+                index.write(json.dumps(record) + "\n")
+                return []
+            fetched_finals.add(final_key)
+            page = finish(
+                build_page(
+                    url, status, final_url, body, ctype, ["markdown", "links", "metadata"],
+                    sanitize_for_ai, 10**9, raw=raw, main_only=only_main_content,
+                ),
+                body,
+            )  # fmt: skip
+            file = f"pages/{n:05d}.md"
+            header = f"<!-- source: {page['final_url']} | status: {page['status']} -->\n\n"
+            (out / file).write_text(header + page.get("markdown", ""), encoding="utf-8")
+            record.update(
+                file=file,
+                final_url=page["final_url"],
+                status=page["status"],
+                title=page["title"],
+                description=page.get("metadata", {}).get("description"),
+                error=page["error"],
+            )
+            if page["error"]:
+                errors.append({"url": url, "error": page["error"]})
+            index.write(json.dumps(record) + "\n")
+            if on_progress:
+                await on_progress(len(records), max_pages)
+            return page.get("links", []) if not page["error"] else []
 
+        async def worker() -> None:
+            while True:
+                url, depth = await queue.get()
+                try:
+                    for link in await visit(url, depth):
+                        enqueue(link, depth + 1)
+                finally:
+                    queue.task_done()
+
+        queue.put_nowait((start_url, 0))
+        if use_sitemap:
+            sm = await site_map(start_url, max_pages * 2, include_subdomains, respect_robots, timeout)
+            for entry in sm.get("urls", []):
+                enqueue(entry["url"], 1)
+        tasks = [asyncio.create_task(worker()) for _ in range(workers)]
         try:
-            for depth in range(max_depth + 1):
-                results = await asyncio.gather(*(visit(u, depth) for u in frontier))
-                next_frontier = []
-                for links in results:
-                    for link in links:
-                        key = normalize_url(link)
-                        if key not in seen and wanted(link):
-                            seen.add(key)
-                            next_frontier.append(link)
-                if len(records) >= max_pages:
-                    stop_reason = "max_pages"
-                    break
-                if time.monotonic() >= deadline:
-                    stop_reason = "max_seconds"
-                    break
-                if not next_frontier:
-                    break
-                if depth == max_depth:
-                    stop_reason = "max_depth"
-                    break
-                frontier = next_frontier
+            await queue.join()
         finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             index.close()
 
+    if len(records) >= max_pages:
+        stop_reason = "max_pages"
+    elif hit["max_seconds"]:
+        stop_reason = "max_seconds"
+    elif not records and robots_blocked:
+        stop_reason = "robots_blocked"
+    elif hit["max_depth"]:
+        stop_reason = "max_depth"
+    else:
+        stop_reason = "completed"
     elapsed = round(time.monotonic() - started, 2)
     urls = [r["url"] for r in records]
     summary = {
@@ -327,7 +412,13 @@ async def crawl(
         "robots_blocked": robots_blocked[:50],
         "stop_reason": stop_reason,
         "elapsed_seconds": elapsed,
+        "delay_used": delay,
         "error": None,
+        "warning": (
+            f"No page was fetched: {robots_blocked[0]['url']} is blocked ({robots_blocked[0]['reason']})"
+            if stop_reason == "robots_blocked"
+            else None
+        ),
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
