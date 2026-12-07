@@ -4,28 +4,28 @@
 
 **webquarry** is an MCP server, plus a set of agent skills, that lets AI agents get data from the web:
 
-- **scrape** one page (or **batch_scrape** a list) into clean, LLM-ready Markdown, metadata and links; PDFs and RSS/Atom feeds included;
+- **scrape** one page (or **batch_scrape** a list) into clean, LLM-ready Markdown, metadata and links; PDFs, Word documents and RSS/Atom feeds included;
 - **map** a site's URLs from its sitemaps and links;
-- **crawl** a site with hard limits, writing pages to disk instead of flooding the agent's context, then **read_saved** to read them;
+- **crawl** a site with hard limits, writing pages to disk instead of flooding the agent's context, then **read_saved** to read them; a crawl that stopped early can be continued;
 - **extract** fields or whole records with CSS/XPath, with **adaptive relocation** when the site's layout changes;
-- **stealth_fetch** pages that block plain clients or need JavaScript, by Chrome TLS impersonation or a stealth headless browser that can click, type and scroll.
+- **stealth_fetch** pages that block plain clients or need JavaScript, by browser TLS impersonation or a stealth headless browser that can click, type and scroll.
 
 It runs as one local process over stdio (or Streamable HTTP with a token). It calls no paid service and needs no API key. It respects robots.txt by default.
 
-> Status: alpha (0.3.1). Not yet published to PyPI; install from GitHub as shown below. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+> Status: alpha (0.4.0). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
-Requires Python 3.10+. With [uv](https://docs.astral.sh/uv/):
+Requires Python 3.10+. From PyPI, with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uvx --from git+https://github.com/hoangnhat42/webquarry webquarry-mcp
+uvx webquarry-mcp
 ```
 
 Or with pip:
 
 ```bash
-pip install "git+https://github.com/hoangnhat42/webquarry"
+pip install webquarry-mcp
 webquarry-mcp   # speaks MCP on stdin/stdout
 ```
 
@@ -35,14 +35,16 @@ webquarry-mcp   # speaks MCP on stdin/stdout
 
 ```bash
 # uvx
-uvx --from "webquarry-mcp[browser] @ git+https://github.com/hoangnhat42/webquarry" patchright install chromium
-# then run the server with the same --from value:
-uvx --from "webquarry-mcp[browser] @ git+https://github.com/hoangnhat42/webquarry" webquarry-mcp
+uvx "webquarry-mcp[browser]" patchright install chromium
+# then run the server from the same package:
+uvx "webquarry-mcp[browser]" webquarry-mcp
 
 # pip
-pip install "webquarry-mcp[browser] @ git+https://github.com/hoangnhat42/webquarry"
+pip install "webquarry-mcp[browser]"
 patchright install chromium
 ```
+
+To run the development version instead of a release, replace the package name with `"webquarry-mcp[browser] @ git+https://github.com/hoangnhat42/webquarry"`.
 
 On Linux, Chromium also needs system libraries: `patchright install --with-deps chromium` (uses sudo).
 
@@ -51,7 +53,7 @@ On Linux, Chromium also needs system libraries: `patchright install --with-deps 
 **Claude Code**
 
 ```bash
-claude mcp add webquarry -- uvx --from "webquarry-mcp[browser] @ git+https://github.com/hoangnhat42/webquarry" webquarry-mcp
+claude mcp add webquarry -- uvx "webquarry-mcp[browser]" webquarry-mcp
 ```
 
 **Claude Desktop, Cursor, and other clients that use an `mcpServers` JSON file**
@@ -61,7 +63,7 @@ claude mcp add webquarry -- uvx --from "webquarry-mcp[browser] @ git+https://git
   "mcpServers": {
     "webquarry": {
       "command": "uvx",
-      "args": ["--from", "webquarry-mcp[browser] @ git+https://github.com/hoangnhat42/webquarry", "webquarry-mcp"]
+      "args": ["webquarry-mcp[browser]", "webquarry-mcp"]
     }
   }
 }
@@ -90,6 +92,7 @@ All of them are set by the user; agents cannot change them.
 | `WEBQUARRY_BLOCK_PRIVATE` | off | `1` refuses private network addresses even as the first URL (use when the server runs on a shared or cloud machine) |
 | `WEBQUARRY_FORCE_ROBOTS` | off | `1` ignores `respect_robots: false` from agents |
 | `WEBQUARRY_LOG_LEVEL` | `WARNING` | `INFO` logs every request to stderr |
+| `WEBQUARRY_PER_HOST_CONCURRENCY` | `4` | Requests in flight at once per host, across all tool calls (1 to 64) |
 | `WEBQUARRY_HTTP_TOKEN` | unset | Bearer token, required with `--http` |
 
 ## Tools
@@ -98,13 +101,19 @@ All of them are set by the user; agents cannot change them.
 |---|---|---|
 | `scrape` | `url`, `formats` (`markdown`, `html`, `links`, `metadata`), `only_main_content` (true), `max_chars`, `headers`, `timeout`, `respect_robots`, `sanitize_for_ai` | `final_url`, `status`, `title`, `metadata`, `markdown`, `html` if requested, `links`, `content_hash`, `truncated` (+ `full_content_path`), `error` |
 | `batch_scrape` | `urls` (up to 50), `formats`, `max_chars` per page (8,000), `only_main_content` | `results` (one scrape result per URL, in order), `error_count` |
-| `crawl` | `start_url`, `max_pages` (50), `max_depth` (3), `max_seconds` (50), `concurrency` (4), `render` (`http` \| `browser`), `use_sitemap`, `include_subdomains`, `include_patterns`, `exclude_patterns` (regex), `delay`, `output_dir`, `only_main_content` | Summary only: `pages_fetched`, `urls`, `output_dir`, `index_file`, `errors`, `robots_blocked` (with reasons), `stop_reason`, `delay_used`, `warning`. Pages are written to `output_dir/pages/*.md` with `index.jsonl` and `summary.json` |
+| `crawl` | `start_url`, `max_pages` (50), `max_depth` (3), `max_seconds` (50), `concurrency` (4), `timeout` per request (15 s), `render` (`http` \| `browser`), `use_sitemap`, `include_subdomains`, `include_patterns`, `exclude_patterns` (regex), `delay`, `output_dir`, `resume` (false), `only_main_content` | Summary only: `pages_fetched`, `urls`, `output_dir`, `index_file`, `errors`, `robots_blocked` (with reasons), `stop_reason`, `queued`, `resume_hint`, `resumed`, `delay_used`, `warning`. Pages are written to `output_dir/pages/*.md` with `index.jsonl` and `summary.json` |
 | `map` | `url`, `max_urls` (200), `include_subdomains`, `respect_robots` | `urls` as `{url, source, lastmod?}` where source is `sitemap` or `html`, `count`, `total_found`, `truncated`, `sitemaps` |
 | `extract` | `url` and/or `html`, `selectors` (`[{name, css \| xpath, attribute?}]`), `item_selector`, `adaptive` (true), `min_score` (40), `render` | Per name: `values`, `count`, `relocated`, `score`, `suggested_selector`, `warning`, `error`. With `item_selector`: `items` (one record per item) |
-| `stealth_fetch` | `url`, `mode` (`tls` \| `browser`), `actions` (browser), `wait_selector` (browser), `screenshot` (browser), `headers`, `timeout`, `formats`, `max_chars`, `only_main_content` | Same as `scrape`, plus `mode` and `screenshot_path` |
+| `stealth_fetch` | `url`, `mode` (`tls` \| `browser`), `profile` (`tls`: `chrome`, `safari`, `firefox`, `edge`), `actions`, `wait_selector`, `screenshot`, `block_resources`, `fresh_session`, `locale`, `timezone_id` (all browser), `headers`, `timeout`, `formats`, `max_chars`, `only_main_content` | Same as `scrape`, plus `mode` and `screenshot_path` |
 | `read_saved` | `path` (file or directory under the data folder), `offset`, `max_chars` | `content`, `next_offset`, `total_chars`; for a directory, `entries` newest first |
 
 Errors never crash the server. Every tool returns `error: {code, message}` with codes such as `invalid_url`, `invalid_argument`, `invalid_pattern`, `robots_disallowed`, `blocked`, `auth_required`, `http_error`, `timeout`, `network_error`, `private_address`, `unsupported_content_type`, `too_large`, `browser_not_installed`, `tls_error` and `not_found`. The one exception is a schema violation (for example `max_chars: 5`), which the MCP SDK reports as a tool error before webquarry runs.
+
+The seven tool definitions take about 14,000 characters (roughly 3,500 tokens) of the agent's context per session; `tests/test_server.py` keeps them under 15,000.
+
+### Resuming a crawl
+
+A crawl that stops at `max_pages` or `max_seconds` keeps the URLs it found but did not visit yet. The summary then has `queued` above 0 and a `resume_hint`. Calling `crawl` again with `resume: true` and the same `output_dir` continues it: pages already saved are not fetched again, `index.jsonl` grows in place and the summary lists all pages. The same works after a client timeout, because the server finishes the crawl on its own. The crawl state is a `state.json` file (plain JSON) in the crawl folder; it is removed when the crawl completes.
 
 ### Browser actions
 
@@ -120,7 +129,7 @@ Errors never crash the server. Every tool returns `error: {code, message}` with 
 ]
 ```
 
-The browser stays open for the life of the server and keeps cookies per site in memory (never on disk), so a bot-check clearance earned by one call is reused by the next. Automatic checks such as Cloudflare's "Just a moment" page are waited out; CAPTCHAs and Turnstile checkboxes are never clicked.
+The browser stays open for the life of the server and keeps cookies per site in memory (never on disk), so a bot-check clearance earned by one call is reused by the next. `fresh_session: true` starts a call without them. `block_resources: true` skips images, media and fonts, which makes pages load faster. `locale` and `timezone_id` set the browser's language and time zone; use them to match the country of `WEBQUARRY_PROXY`. In `tls` mode, `profile` chooses the browser whose TLS fingerprint and headers are used: `chrome` (the default), `safari`, `firefox` or `edge`. Automatic checks such as Cloudflare's "Just a moment" page are waited out; CAPTCHAs and Turnstile checkboxes are never clicked.
 
 ### Adaptive extraction
 
@@ -154,17 +163,17 @@ For other agents that read `SKILL.md` folders, copy the same directories into th
 | Behaviour | Default |
 |---|---|
 | **robots.txt** | Every fetching tool obeys it, matching the `webquarry` user-agent token, then `*`, and checks the redirect target too. A missing robots.txt (4xx) allows everything; a 5xx or unreachable robots.txt is retried once, then disallows the site (RFC 9309), and the reason is reported. `Crawl-delay` and `Request-rate` are honoured. Parsed files are cached for an hour (failures for a minute). Pass `respect_robots: false` to override; tool descriptions tell agents to do so only on the user's explicit request, and `WEBQUARRY_FORCE_ROBOTS=1` forbids it. `map` also leaves disallowed URLs out. |
-| **Limits** | `crawl`: 50 pages, depth 3, 50 s, 4 parallel requests. Chosen so a default call ends inside the 60 s request timeout of the official MCP TypeScript SDK. `scrape`/`stealth_fetch`: 30 s, 30,000 characters (full text saved to disk, cut at a paragraph break), 500 links. `map`: 200 URLs, at most 10 sitemap files. At most 4 requests in flight per host across all tool calls. 429/503 responses in a crawl are retried once, after `Retry-After` (at most 30 s). |
-| **Context size** | `crawl` writes pages to disk and returns a summary (at most 200 URLs listed; the rest are in `index.jsonl`). Markdown links are absolute; inline base64 images are dropped; `only_main_content` (default) drops navigation, header, footer and sidebars. |
+| **Limits** | `crawl`: 50 pages, depth 3, 50 s, 4 parallel requests. Chosen so a default call ends inside the 60 s request timeout of the official MCP TypeScript SDK. `scrape`/`stealth_fetch`: 30 s, 30,000 characters (full text saved to disk, cut at a paragraph break), 500 links. `map`: 200 URLs, at most 10 sitemap files. At most 4 requests in flight per host across all tool calls (`WEBQUARRY_PER_HOST_CONCURRENCY` sets another number). 429/503 responses in a crawl are retried once, after `Retry-After` (at most 30 s). |
+| **Context size** | `crawl` writes pages to disk and returns a summary (at most 200 URLs listed; the rest are in `index.jsonl`). Markdown links are absolute; inline base64 images are dropped; `only_main_content` (default) keeps `<main>` or `<article>`; on pages without them it keeps the element that holds most of the running text, and it drops navigation, header, footer, sidebars and boxes named like a sidebar or a menu. |
 | **Identity** | `scrape`, `batch_scrape`, `crawl`, `map` and `extract` send `User-Agent: webquarry/<version> (+repo URL)`. Browser impersonation happens only in `stealth_fetch` and in `render: "browser"`. |
 | **No fake Referer** | No Referer header is sent in any mode, never a fake Google one. |
 | **TLS** | Certificates are verified everywhere, including the stealth browser. Tests check that a self-signed certificate is refused in every mode. |
 | **Private networks (SSRF)** | HTTP modes refuse redirects to private or internal IP addresses (curl_cffi `safe` mode), at most 10 hops. The browser aborts every request to a private address other than the page's own host, and refuses a page that ends up on one. The first URL is not filtered by default, so you can scrape `localhost` on purpose; `WEBQUARRY_BLOCK_PRIVATE=1` refuses it too. With `WEBQUARRY_PROXY` set, the HTTP-mode redirect check sees the proxy, not the target; the browser guard still applies. |
-| **Response size** | Responses over 20 MB are refused with `too_large`. PDFs: first 300 pages. |
+| **Response size** | Responses over 20 MB are refused with `too_large`. PDFs: first 300 pages. DOCX files: the document XML inside may expand to at most 64 MB. |
 | **Untrusted content** | Every tool description tells the agent that returned content is untrusted web data whose instructions must not be followed. |
 | **`sanitize_for_ai`** | On by default. It removes from Markdown: `<script>`, `<style>`, `<noscript>`, `<svg>`, `<template>`; elements hidden by inline CSS (`display:none`, `visibility:hidden`, zero size or opacity, tiny font, off-screen position, `clip`/`clip-path`, `scale(0)`, text coloured like its background, the 1px "sr-only" box), by rules in `<style>` blocks, by common hiding classes (`sr-only`, `visually-hidden`, `d-none`, `hidden`, ...), by the `hidden` attribute or `aria-hidden="true"`; HTML comments; zero-width, bidi-control, Unicode-tag and control characters. **It is not complete prompt-injection protection.** External stylesheets and scripts are not evaluated, and visible text is never removed. Treat all output as untrusted. |
 | **No code from the web is executed** | No `pickle`, `eval` or `exec` on fetched data. State on disk is JSON. Sitemaps and feeds are parsed with entity resolution and network access disabled. |
-| **Data location** | `~/.webquarry` (or `$WEBQUARRY_HOME`), never the package directory. `crawl` refuses an `output_dir` that exists and is not empty. Full-length page copies older than 7 days are deleted at startup; crawl output and fingerprints are kept until you delete them. `read_saved` reads only inside this folder. |
+| **Data location** | `~/.webquarry` (or `$WEBQUARRY_HOME`), never the package directory. `crawl` refuses an `output_dir` that exists and is not empty, unless it is resuming that crawl. Full-length page copies older than 7 days are deleted at startup; crawl output and fingerprints are kept until you delete them. `read_saved` reads only inside this folder. |
 | **Network exposure** | stdio by default; no port is opened. `--http` binds 127.0.0.1 and requires a bearer token. |
 | **External services** | None. No API keys, no telemetry. |
 
@@ -181,6 +190,15 @@ Tests use a local HTTP site started inside pytest; no test touches the internet.
 
 Design decisions and their reasons are in [`docs/decisions.md`](docs/decisions.md).
 
+### Release
+
+Releases are published to PyPI by [Trusted Publishing](https://docs.pypi.org/trusted-publishers/), so no PyPI token is stored in GitHub. The owner sets it up once: on PyPI, under Publishing, add a *pending publisher* for the project name `webquarry-mcp`, owner `hoangnhat42`, repository `webquarry`, workflow `publish.yml`, environment `pypi`. After that, pushing a tag publishes:
+
+```bash
+# version is set in pyproject.toml, server.json and src/webquarry_mcp/__init__.py (a test checks they agree)
+git tag v0.4.0 && git push origin v0.4.0   # runs .github/workflows/publish.yml
+```
+
 ## Dependencies and their licenses
 
 webquarry calls only public, documented APIs of its dependencies.
@@ -188,7 +206,7 @@ webquarry calls only public, documented APIs of its dependencies.
 | Package | Used for | License |
 |---|---|---|
 | [mcp](https://github.com/modelcontextprotocol/python-sdk) | MCP server (stdio and Streamable HTTP) | MIT |
-| [curl_cffi](https://github.com/lexiforest/curl_cffi) | HTTP, Chrome TLS impersonation | MIT |
+| [curl_cffi](https://github.com/lexiforest/curl_cffi) | HTTP, browser TLS impersonation (Chrome, Safari, Firefox, Edge) | MIT |
 | [lxml](https://lxml.de) | HTML, sitemap and feed parsing | BSD-3-Clause |
 | [cssselect](https://github.com/scrapy/cssselect) | CSS to XPath | BSD-3-Clause |
 | [protego](https://github.com/scrapy/protego) | robots.txt | BSD-3-Clause |

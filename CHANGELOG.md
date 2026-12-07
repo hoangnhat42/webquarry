@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0 (2026-12-07)
+
+### Added
+
+- **Resume a crawl.** A crawl that stops at `max_pages` or `max_seconds` keeps the URLs it did not visit yet (`queued` and `resume_hint` in the summary). `crawl` with `resume: true` and the same `output_dir` continues it without fetching saved pages again. This also covers a client timeout, because the server finishes the crawl on its own. The state is `state.json` in the crawl folder, written as plain JSON.
+- **DOCX.** `scrape` and `crawl` read Word documents (paragraphs, headings, table rows), and `crawl` follows links to `.docx` files.
+- **`stealth_fetch` options.** `profile` for `tls` mode (`chrome`, `safari`, `firefox`, `edge`); `fresh_session`, `block_resources`, `locale` and `timezone_id` for browser mode.
+- `crawl` has a `timeout` parameter (seconds per request, default 15).
+- `WEBQUARRY_PER_HOST_CONCURRENCY` sets how many requests may be in flight per host (default 4).
+- A workflow publishes releases to PyPI with Trusted Publishing (`.github/workflows/publish.yml`). The one-time PyPI setup is described under "Release" in the README.
+
+### Changed
+
+- **Main content on pages without `<main>` or `<article>`.** `only_main_content` now finds the element that holds most of the running text (a Readability-style score) and drops the menus, sidebars and footers next to it. Before, it only removed `<nav>`, `<header>`, `<footer>` and `<aside>`, so layouts built with plain `<div>` elements kept their menu text.
+- The `<header>` of an `<article>` is kept, because it holds the title and the byline. Boxes named like a sidebar, a menu or a share bar are dropped when they hold less than a quarter of the text.
+- **Smaller tool definitions.** The seven tools take about 14,000 characters of the agent's context instead of 16,762, although they gained seven parameters. The descriptions were shortened and the detailed guidance stays in the skills. A test keeps the total under 15,000 characters.
+
 ## 0.3.1 (2026-12-07)
 
 - Request logs were printed to stderr at INFO even though the default is WARNING: the MCP SDK configures the root logger itself. webquarry's logger now gets `WEBQUARRY_LOG_LEVEL` explicitly.

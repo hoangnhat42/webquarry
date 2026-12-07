@@ -233,3 +233,60 @@ async def test_browser_recovers_when_the_shared_browser_dies(site):
     await browser.close()  # simulate a crash
     r = await stealth_fetch(site.url("/"), mode="browser", respect_robots=False)
     assert r["error"] is None and r["title"] == "Stealth"
+
+
+async def test_tls_mode_can_impersonate_other_browsers(site):
+    site.add("/", "<p>ok</p>")
+    r = await stealth_fetch(site.url("/"), mode="tls", profile="safari", respect_robots=False)
+    assert r["error"] is None
+    assert "Safari" in site.user_agents[-1] and "Chrome/" not in site.user_agents[-1]
+    r = await stealth_fetch(site.url("/"), mode="tls", profile="opera", respect_robots=False)
+    assert r["error"]["code"] == "invalid_argument" and "profile" in r["error"]["message"]
+
+
+async def test_browser_only_options_are_checked(site):
+    r = await stealth_fetch(site.url("/"), fresh_session=True, respect_robots=False)
+    assert r["error"]["code"] == "invalid_argument" and "fresh_session" in r["error"]["message"]
+    r = await stealth_fetch(site.url("/"), mode="browser", profile="safari", respect_robots=False)
+    assert r["error"]["code"] == "invalid_argument" and "profile" in r["error"]["message"]
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_browser_fresh_session_starts_without_kept_cookies(site):
+    site.add("/", "<p>hi</p>", headers={"Set-Cookie": "session=abc; Path=/"})
+    await stealth_fetch(site.url("/"), mode="browser", respect_robots=False)
+    await stealth_fetch(site.url("/"), mode="browser", respect_robots=False)
+    assert "session=abc" in site.headers[-1].get("cookie", "")  # kept between calls
+    r = await stealth_fetch(site.url("/"), mode="browser", respect_robots=False, fresh_session=True)
+    assert r["error"] is None and "session=abc" not in site.headers[-1].get("cookie", "")
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_browser_blocks_images_only_when_asked(site):
+    site.add("/", '<p>text</p><img src="/pic.png">')
+    site.add("/pic.png", b"not really a png", ctype="image/png")
+    r = await stealth_fetch(site.url("/"), mode="browser", respect_robots=False)
+    assert r["error"] is None and "/pic.png" in site.hits  # like a real browser
+    site.hits.clear()
+    r = await stealth_fetch(site.url("/"), mode="browser", respect_robots=False, block_resources=True)
+    assert r["error"] is None and "/pic.png" not in site.hits
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_browser_locale_and_timezone_can_be_set(site):
+    site.add("/", "<script>document.write(Intl.DateTimeFormat().resolvedOptions().timeZone)</script>")
+    r = await stealth_fetch(site.url("/"), mode="browser", respect_robots=False)
+    assert r["error"] is None and "Asia/Tokyo" not in r["markdown"]
+    r = await stealth_fetch(
+        site.url("/"),
+        mode="browser",
+        respect_robots=False,
+        locale="de-DE",
+        timezone_id="Asia/Tokyo",
+    )
+    assert r["error"] is None and "Asia/Tokyo" in r["markdown"]
+    sent = site.headers[site.hits.index("/", 1)]  # the second request for the page
+    assert sent["accept-language"].startswith("de")

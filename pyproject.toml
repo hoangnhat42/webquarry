@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "webquarry-mcp"
-version = "0.3.1"
+version = "0.4.0"
 description = "MCP server that lets AI agents scrape, crawl, map and adaptively extract web data."
 readme = "README.md"
 license = "MIT"
@@ -47,6 +47,21 @@ dev = ["pytest>=8", "ruff>=0.8", "patchright>=1.50"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/webquarry_mcp"]
+
+[tool.hatch.build.targets.sdist]
+# The source archive carries what a release needs, not the local research notes or build folders.
+include = [
+  "/src",
+  "/tests",
+  "/skills",
+  "/scripts",
+  "/README.md",
+  "/CHANGELOG.md",
+  "/LICENSE",
+  "/THIRD_PARTY_NOTICES.md",
+  "/pyproject.toml",
+  "/server.json",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

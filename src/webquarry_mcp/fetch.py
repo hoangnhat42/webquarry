@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,7 @@ CHALLENGE_MARKERS = (
     "Sucuri WebSite Firewall",
 )
 TRACKING_PARAMS = re.compile(r"^(?:utm_\w+|gclid|dclid|fbclid|msclkid|mc_cid|mc_eid|_ga|_gl|yclid|igshid)$")
+_XML = etree.XMLParser(resolve_entities=False, no_network=True)  # for XML that came from the web
 
 
 class WebquarryError(Exception):
@@ -175,13 +177,21 @@ def http_session(timeout: float, impersonate: str | None = None) -> AsyncSession
 _host_slots: dict[tuple[int, str], asyncio.Semaphore] = {}
 
 
+def _per_host_limit() -> int:
+    """Requests in flight per host. WEBQUARRY_PER_HOST_CONCURRENCY overrides it (1 to 64)."""
+    try:
+        return max(1, min(64, int(os.environ.get("WEBQUARRY_PER_HOST_CONCURRENCY", PER_HOST_CONCURRENCY))))
+    except ValueError:
+        return PER_HOST_CONCURRENCY
+
+
 def _slot(url: str) -> asyncio.Semaphore:
     """At most PER_HOST_CONCURRENCY requests in flight per host, across every tool call."""
     key = (id(asyncio.get_running_loop()), (urlsplit(url).hostname or "").lower())
     if key not in _host_slots:
         if len(_host_slots) > 1000:
             _host_slots.clear()
-        _host_slots[key] = asyncio.Semaphore(PER_HOST_CONCURRENCY)
+        _host_slots[key] = asyncio.Semaphore(_per_host_limit())
     return _host_slots[key]
 
 
@@ -428,6 +438,82 @@ def pdf_to_text(raw: bytes) -> tuple[str | None, str]:
     return title, text
 
 
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"  # DOCX namespace
+_DC_TITLE = "{http://purl.org/dc/elements/1.1/}title"
+MAX_DOCX_XML = 64 * 1024 * 1024  # uncompressed word/document.xml above this is refused (zip bombs)
+
+
+def is_docx(ctype: str, url: str = "") -> bool:
+    return "wordprocessingml" in ctype or urlsplit(url).path.lower().endswith(".docx")
+
+
+def _docx_headings(z: zipfile.ZipFile) -> dict[str, int]:
+    """styleId -> heading level. The style name is "heading N" in every language, even when the
+    styleId is a localised one ("berschrift1")."""
+    levels: dict[str, int] = {}
+    try:
+        styles = etree.fromstring(z.read("word/styles.xml"), parser=_XML)
+    except (KeyError, etree.XMLSyntaxError):
+        return levels
+    for style in styles.iter(_W + "style"):
+        name = style.find(_W + "name")
+        m = re.fullmatch(r"heading\s*(\d)", name.get(_W + "val", "") if name is not None else "", re.I)
+        if m:
+            levels[style.get(_W + "styleId")] = int(m.group(1))
+    return levels
+
+
+def docx_to_text(raw: bytes) -> tuple[str | None, str]:
+    """DOCX -> (title, Markdown-ish text): paragraphs become lines, headings get '#', table rows
+    become '| a | b |' lines. Images, comments and tracked changes are not read."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            if z.getinfo("word/document.xml").file_size > MAX_DOCX_XML:
+                raise WebquarryError("too_large", "The document expands to more than 64 MB of XML")
+            levels = _docx_headings(z)
+            document = etree.fromstring(z.read("word/document.xml"), parser=_XML)
+            title = None
+            try:
+                core = etree.fromstring(z.read("docProps/core.xml"), parser=_XML)
+                found = core.find(_DC_TITLE)
+                title = (found.text or "").strip() or None if found is not None else None
+            except (KeyError, etree.XMLSyntaxError):
+                pass
+    except WebquarryError:
+        raise
+    except (KeyError, zipfile.BadZipFile, etree.XMLSyntaxError) as e:
+        raise WebquarryError("unsupported_content_type", f"Could not read the DOCX: {e}"[:300]) from e
+
+    def words(el) -> str:
+        return "".join(t.text or "" for t in el.iter(_W + "t"))
+
+    lines: list[str] = []
+
+    def paragraph(p) -> None:
+        line = words(p).strip()
+        if not line:
+            return
+        style = p.find(f"{_W}pPr/{_W}pStyle")
+        level = levels.get(style.get(_W + "val")) if style is not None else None
+        lines.append(f"{'#' * level} {line}" if level else line)
+
+    def walk(container) -> None:  # keeps the order of paragraphs and tables
+        for child in container:
+            if child.tag == _W + "p":
+                paragraph(child)
+            elif child.tag == _W + "tbl":
+                for row in child.iter(_W + "tr"):
+                    cells = [" ".join(words(cell).split()) for cell in row.iter(_W + "tc")]
+                    if any(cells):
+                        lines.append("| " + " | ".join(cells) + " |")
+            else:
+                walk(child)
+
+    body = document.find(_W + "body")
+    walk(body if body is not None else document)
+    return title, "\n\n".join(lines)
+
+
 def cut(text: str, max_chars: int) -> str:
     """Cut at a paragraph or line break near the limit rather than mid-sentence."""
     if len(text) <= max_chars:
@@ -479,6 +565,15 @@ def build_page(
         texts = {"markdown": lambda: text, "html": lambda: text}
         result.update({"links": []} if "links" in formats else {})
         result.update({"metadata": {"content_type": "application/pdf"}} if "metadata" in formats else {})
+    elif is_docx(ctype, final_url) and status < 400 and raw is not None:
+        try:
+            result["title"], text = docx_to_text(raw)
+        except WebquarryError as e:
+            result["error"] = error(e.code, e.message)
+            return result
+        texts = {"markdown": lambda: text, "html": lambda: text}
+        result.update({"links": []} if "links" in formats else {})
+        result.update({"metadata": {"content_type": "application/docx"}} if "metadata" in formats else {})
     elif is_feed(ctype, body):
         result["title"], feed_md = feed_to_markdown(body)
         texts = {"markdown": lambda: feed_md, "html": lambda: body}
