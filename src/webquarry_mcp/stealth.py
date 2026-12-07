@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import time
 from typing import Any
 
 from .fetch import (
@@ -27,6 +29,44 @@ BROWSER_ARGS = [
     "--no-default-browser-check",
 ]
 
+# Cloudflare's "Just a moment..." interstitial carries this config object until the browser is let through.
+INTERSTITIAL = re.compile(r"_cf_chl_opt|cType: '(?:non-interactive|managed|interactive)'")
+
+
+async def _content(page) -> str:
+    """page.content(), retried while the page is navigating (a challenge redirecting, for example)."""
+    for _ in range(40):
+        try:
+            return await page.content()
+        except Exception as e:
+            if "navigating" not in str(e):
+                raise
+            await page.wait_for_timeout(250)
+    return await page.content()
+
+
+async def _wait_out_interstitial(page, deadline: float) -> str:
+    """Wait, as a person would, for an automatic bot check to let the browser through.
+
+    Nothing is clicked: interactive challenges (CAPTCHAs, Turnstile checkboxes) are not solved.
+    """
+    body = await _content(page)
+    if not INTERSTITIAL.search(body):
+        return body
+    while INTERSTITIAL.search(body) and time.monotonic() < deadline:
+        await page.wait_for_timeout(500)
+        body = await _content(page)
+    # Let the real page that replaced the challenge finish loading and rendering.
+    for state, cap in (("load", 60.0), ("networkidle", 5.0)):
+        left = min(cap, deadline - time.monotonic())
+        if left <= 0:
+            break
+        try:
+            await page.wait_for_load_state(state, timeout=int(left * 1000))
+        except Exception:  # noqa: S110 - best effort; return what has loaded
+            pass
+    return await _content(page)
+
 
 async def _fetch_browser(url: str, timeout: float, wait_selector: str | None) -> tuple[int, str, str, str]:
     """Load `url` in a fresh headless Chromium and return (status, final_url, html, content_type).
@@ -35,6 +75,7 @@ async def _fetch_browser(url: str, timeout: float, wait_selector: str | None) ->
     """
     from patchright.async_api import async_playwright
 
+    deadline = time.monotonic() + timeout
     ms = int(timeout * 1000)
     try:
         async with async_playwright() as pw:
@@ -46,12 +87,26 @@ async def _fetch_browser(url: str, timeout: float, wait_selector: str | None) ->
                 await probe.close()
                 context = await browser.new_context(ignore_https_errors=False, user_agent=ua)
                 page = await context.new_page()
+                # Status and headers come from the last main-frame document, not the first one:
+                # after a challenge passes, the page navigates to the real content.
+                docs: list = []
+                page.on(
+                    "response",
+                    lambda r: (
+                        docs.append(r)
+                        if r.request.is_navigation_request() and r.frame == page.main_frame
+                        else None
+                    ),
+                )
                 response = await page.goto(url, timeout=ms, wait_until="load")
+                body = await _wait_out_interstitial(page, deadline)
                 if wait_selector:
-                    await page.wait_for_selector(wait_selector, timeout=ms)
-                body = await page.content()
-                status = response.status if response else 200
-                headers = await response.all_headers() if response else {}
+                    left = max(1000, int((deadline - time.monotonic()) * 1000))
+                    await page.wait_for_selector(wait_selector, timeout=left)
+                    body = await _content(page)
+                final = docs[-1] if docs else response
+                status = final.status if final else 200
+                headers = await final.all_headers() if final else {}
                 final_url = page.url
             finally:
                 await browser.close()

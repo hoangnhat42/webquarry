@@ -27,8 +27,7 @@ MAX_LINKS = 500
 MAX_BYTES = 20 * 1024 * 1024  # larger responses are refused (error code too_large)
 BLOCKED_STATUSES = {401, 403, 429, 503}
 CHALLENGE_MARKERS = (
-    "cf-chl-",
-    "challenge-platform",
+    "_cf_chl_opt",
     "Just a moment...",
     "Attention Required! | Cloudflare",
     "captcha-delivery.com",

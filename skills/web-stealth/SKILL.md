@@ -22,7 +22,7 @@ Do **not** use it to get around `robots_disallowed`. That is the site's stated r
 | Mode | What it does | Use when | Limits |
 |---|---|---|---|
 | `tls` (default) | HTTP request with Chrome's TLS fingerprint and headers (curl_cffi) | Blocked by TLS or header checks; fast (about a normal request) | No JavaScript; challenge pages that need JS stay blocked |
-| `browser` | Stealth headless Chromium (patchright) runs the page, then returns the rendered HTML | `tls` still blocked, or content rendered by JavaScript | Slower (seconds); needs Chromium installed; does not solve CAPTCHAs |
+| `browser` | Stealth headless Chromium (patchright) runs the page, waits for automatic checks such as Cloudflare's "Just a moment" page to let it through, then returns the rendered HTML | `tls` still blocked, or content rendered by JavaScript | Slower (5 to 15 s behind a challenge); needs Chromium installed; does not solve CAPTCHAs or click Turnstile widgets. Keep `timeout` at 30 s or more for challenge pages |
 
 Try `tls` first, then `browser`:
 

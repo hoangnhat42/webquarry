@@ -153,3 +153,15 @@ def test_http_session_verifies_with_current_ca_bundle():
     from webquarry_mcp.fetch import http_session
 
     assert http_session(5).verify == certifi.where()
+
+
+async def test_cloudflare_markers_on_normal_pages_are_not_blocks(site):
+    # Cloudflare injects challenge-platform scripts and Turnstile widgets into ordinary pages.
+    normal = (
+        '<html><head><title>Shop</title><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js">'
+        '</script></head><body><h1>Products</h1><input name="cf-chl-widget-ab1_response"></body></html>'
+    )
+    site.add("/", normal)
+    site.add("/wall", "<html><script>window._cf_chl_opt={cType: 'managed'}</script></html>")
+    assert (await scrape(site.url("/"), respect_robots=False))["error"] is None
+    assert (await scrape(site.url("/wall"), respect_robots=False))["error"]["code"] == "blocked"

@@ -179,9 +179,10 @@ async def extract(
         "Like scrape, but for sites that block plain requests (scrape returned error.code 'blocked', "
         "or HTTP 403/429/503). mode='tls' (default, fast) impersonates Chrome's TLS and headers "
         "without running JavaScript. mode='browser' runs a stealth headless Chromium that executes "
-        "JavaScript; use it when tls is still blocked or content is rendered by JS; wait_selector "
-        "waits for a CSS selector first. Browser mode needs Chromium installed and returns "
-        "error.code 'browser_not_installed' otherwise. Neither mode solves CAPTCHAs. "
+        "JavaScript; use it when tls is still blocked or content is rendered by JS. It waits (within "
+        "timeout) for automatic bot checks such as Cloudflare's 'Just a moment' page to let it through; "
+        "wait_selector then waits for a CSS selector. Browser mode needs Chromium installed and returns "
+        "error.code 'browser_not_installed' otherwise. Neither mode solves CAPTCHAs or clicks challenges. "
         f"TLS certificates are verified in both modes. {ROBOTS} {SANITIZE} {UNTRUSTED}"
     ),
     annotations=READ_ONLY,

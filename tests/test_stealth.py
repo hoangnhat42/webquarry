@@ -103,3 +103,27 @@ async def test_browser_mode_renders_javascript(site):
     assert not any("google" in (ref or "") for ref in site.referers)
     ua = site.user_agents[site.hits.index("/")]
     assert "Chrome/" in ua and "Headless" not in ua
+
+
+INTERSTITIAL = """<html><head><title>Just a moment...</title></head><body>Checking your browser
+<script>window._cf_chl_opt = {cType: 'managed'};
+setTimeout(() => { location.href = '/real' }, 1500)</script></body></html>"""
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_browser_mode_waits_out_an_automatic_challenge(site):
+    # Like Cloudflare: a 403 "Just a moment" page that lets the browser through after a while.
+    site.add("/", INTERSTITIAL, status=403)
+    site.add("/real", "<html><head><title>Real</title></head><body><h1>Content</h1></body></html>")
+    r = await stealth_fetch(site.url("/"), mode="browser", timeout=20)
+    assert r["error"] is None, r["error"]
+    assert r["status"] == 200 and r["title"] == "Real" and r["final_url"].endswith("/real")
+
+
+@pytest.mark.browser
+@needs_browser
+async def test_browser_mode_reports_a_challenge_that_never_clears(site):
+    site.add("/", INTERSTITIAL.replace("location.href = '/real'", "0"), status=403)
+    r = await stealth_fetch(site.url("/"), mode="browser", timeout=4)
+    assert r["error"]["code"] == "blocked"
