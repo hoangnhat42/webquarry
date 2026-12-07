@@ -298,3 +298,31 @@ def test_proxy_comes_from_the_environment_only(monkeypatch):
     assert stealth._proxy_option() == expected
     monkeypatch.delenv("WEBQUARRY_PROXY")
     assert stealth._proxy_option() is None
+
+
+async def test_docx_is_converted_to_text(site, docx):
+    site.add(
+        "/report.docx",
+        docx,
+        ctype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    r = await scrape(site.url("/report.docx"), respect_robots=False)
+    assert r["error"] is None and r["title"] == "Quarterly"
+    assert r["markdown"] == "# Report\n\nFirst paragraph.\n\n| a | b |\n\nAfter the table."
+
+
+async def test_docx_is_found_by_extension_and_a_broken_one_is_reported(site, docx):
+    site.add("/manual.docx", docx, ctype="application/octet-stream")
+    r = await scrape(site.url("/manual.docx"), respect_robots=False)
+    assert r["error"] is None and "# Report" in r["markdown"]
+    site.add("/broken.docx", b"PK\x03\x04not a real archive", ctype="application/octet-stream")
+    r = await scrape(site.url("/broken.docx"), respect_robots=False)
+    assert r["error"]["code"] == "unsupported_content_type"
+
+
+def test_per_host_concurrency_can_be_set_with_an_environment_variable(monkeypatch):
+    from webquarry_mcp import fetch
+
+    for value, expected in (("9", 9), ("0", 1), ("abc", 4), ("999", 64), ("", 4)):
+        monkeypatch.setenv("WEBQUARRY_PER_HOST_CONCURRENCY", value)
+        assert fetch._per_host_limit() == expected

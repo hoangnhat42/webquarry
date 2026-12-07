@@ -223,3 +223,56 @@ async def test_map_reports_lastmod(site):
     )
     r = await site_map(site.url("/"))
     assert {"url": site.url("/p"), "source": "sitemap", "lastmod": "2026-12-01"} in r["urls"]
+
+
+async def test_crawl_resumes_after_stopping_at_a_limit(site, tmp_path):
+    build_tree(site)
+    out = str(tmp_path / "crawl")
+    first = await crawl(site.url("/"), max_pages=3, output_dir=out)
+    assert first["stop_reason"] == "max_pages" and first["queued"] > 0 and first["resume_hint"]
+    assert (Path(out) / "state.json").is_file()
+    second = await crawl(site.url("/"), max_pages=20, output_dir=out, resume=True)
+    assert second["error"] is None and second["resumed"] is True
+    assert second["pages_fetched"] == 8 and second["stop_reason"] == "completed"
+    assert second["queued"] == 0 and second["resume_hint"] is None
+    assert second["urls"][:3] == first["urls"]  # the earlier pages are still listed
+    index = [json.loads(line) for line in (Path(out) / "index.jsonl").read_text().splitlines()]
+    assert len(index) == 8 and not (Path(out) / "state.json").exists()
+    for record in index:
+        assert (Path(out) / record["file"]).exists()
+    # no page was fetched twice across the two runs
+    page_hits = [h for h in site.hits if h != "/robots.txt"]
+    assert len(page_hits) == len(set(page_hits)) == 8
+
+
+async def test_resume_needs_the_folder_of_an_earlier_crawl(site, tmp_path):
+    build_tree(site)
+    r = await crawl(site.url("/"), resume=True)
+    assert r["error"]["code"] == "invalid_argument" and "output_dir" in r["error"]["message"]
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    r = await crawl(site.url("/"), resume=True, output_dir=str(empty))
+    assert r["error"]["code"] == "invalid_argument" and "resume" in r["error"]["message"]
+    finished = str(tmp_path / "finished")
+    assert (await crawl(site.url("/"), output_dir=finished))["stop_reason"] == "completed"
+    r = await crawl(site.url("/"), resume=True, output_dir=finished)  # nothing left to continue
+    assert r["error"]["code"] == "invalid_argument"
+    stopped = str(tmp_path / "stopped")
+    await crawl(site.url("/"), max_pages=1, output_dir=stopped)
+    r = await crawl(site.url("/a"), resume=True, output_dir=stopped)  # another start URL
+    assert r["error"]["code"] == "invalid_argument" and "belongs to a crawl" in r["error"]["message"]
+
+
+async def test_crawl_reads_linked_docx_files(site, docx):
+    site.add("/", page("Home", "/report.docx", "/logo.png"))
+    site.add(
+        "/report.docx",
+        docx,
+        ctype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    r = await crawl(site.url("/"))
+    assert r["error"] is None and r["stop_reason"] == "completed"
+    index = [json.loads(line) for line in Path(r["index_file"]).read_text().splitlines()]
+    assert site.url("/report.docx") in r["urls"] and "/logo.png" not in site.hits
+    saved = (Path(r["output_dir"]) / index[1]["file"]).read_text()
+    assert "# Report" in saved and "After the table." in saved

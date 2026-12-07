@@ -30,6 +30,8 @@ from .fetch import (
 )
 
 MODES = ("tls", "browser")
+# Browser fingerprints curl_cffi can imitate in `tls` mode. Each brings its own TLS handshake and headers.
+PROFILES = ("chrome", "safari", "firefox", "edge")
 # Chromium flags: hide the automation switch and skip first-run work. patchright already removes
 # the CDP leaks (Runtime.enable, navigator.webdriver) that give plain Playwright away.
 BROWSER_ARGS = [
@@ -186,13 +188,29 @@ async def render_page(
     actions: list[dict] | None = None,
     headers: dict[str, str] | None = None,
     screenshot: bool = False,
+    *,
+    fresh: bool = False,
+    block_resources: bool = False,
+    locale: str | None = None,
+    timezone_id: str | None = None,
 ) -> tuple[int, str, str, str, str | None]:
     """Load `url` in headless Chromium; see _render. A crashed or closed shared browser is
     discarded, so one failure does not break every later call; a call that hit a closed browser
     is retried once on a fresh one."""
     for attempt in range(2):
         try:
-            return await _render(url, timeout, wait_selector, actions, headers, screenshot)
+            return await _render(
+                url,
+                timeout,
+                wait_selector,
+                actions,
+                headers,
+                screenshot,
+                fresh,
+                block_resources,
+                locale,
+                timezone_id,
+            )
         except WebquarryError as e:
             if e.code != "browser_error":
                 raise
@@ -216,6 +234,10 @@ async def _render(
     actions: list[dict] | None,
     headers: dict[str, str] | None,
     screenshot: bool,
+    fresh: bool = False,
+    block_resources: bool = False,
+    locale: str | None = None,
+    timezone_id: str | None = None,
 ) -> tuple[int, str, str, str, str | None]:
     """Load `url`: (status, final_url, html, content_type, screenshot_path).
 
@@ -223,6 +245,8 @@ async def _render(
     aborted, except to the page's own host when the page itself is local (a dev server), and
     unless WEBQUARRY_BLOCK_PRIVATE=1. Chromium does not let redirect hops be intercepted, so the
     final address is checked as well: a page that ends up on a private address is refused.
+    `fresh` starts without the cookies kept for the site; `locale` and `timezone_id` make the
+    browser match a proxy's country.
     """
     deadline = time.monotonic() + timeout
     ms = int(timeout * 1000)
@@ -232,7 +256,9 @@ async def _render(
 
     async def guard(route):
         host = urlsplit(route.request.url).hostname or ""
-        if host and host != allowed and await is_private_host(host):
+        if block_resources and route.request.resource_type in ("image", "media", "font"):
+            await route.abort()  # faster, and less traffic; the layout is otherwise the same
+        elif host and host != allowed and await is_private_host(host):
             blocked.append(route.request.url)
             await route.abort("blockedbyclient")
         else:
@@ -245,10 +271,11 @@ async def _render(
     try:
         browser, ua = await _browser()
         context = await browser.new_context(
-            ignore_https_errors=False, user_agent=ua, extra_http_headers=headers or None
-        )
+            ignore_https_errors=False, user_agent=ua, extra_http_headers=headers or None,
+            locale=locale, timezone_id=timezone_id,
+        )  # fmt: skip
         try:
-            if _cookies.get(site):
+            if not fresh and _cookies.get(site):
                 await context.add_cookies(_cookies[site])
             await context.route("**/*", guard)
             page = await context.new_page()
@@ -316,29 +343,55 @@ async def stealth_fetch(
     actions: list[dict] | None = None,
     headers: dict[str, str] | None = None,
     screenshot: bool = False,
+    profile: str = "chrome",
+    fresh_session: bool = False,
+    block_resources: bool = False,
+    locale: str | None = None,
+    timezone_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         url = validate_url(url)
         formats = check_formats(formats)
         if mode not in MODES:
             raise WebquarryError("invalid_argument", f"mode must be one of {list(MODES)}")
-        if mode != "browser" and (wait_selector or actions or screenshot):
+        if profile not in PROFILES:
+            raise WebquarryError("invalid_argument", f"profile must be one of {list(PROFILES)}")
+        browser_only = [name for name, on in (
+            ("wait_selector", wait_selector), ("actions", actions), ("screenshot", screenshot),
+            ("fresh_session", fresh_session), ("block_resources", block_resources), ("locale", locale),
+            ("timezone_id", timezone_id),
+        ) if on]  # fmt: skip
+        if mode != "browser" and browser_only:
+            raise WebquarryError("invalid_argument", f"{', '.join(browser_only)} need mode='browser'")
+        if mode == "browser" and profile != "chrome":
             raise WebquarryError(
-                "invalid_argument", "wait_selector, actions and screenshot need mode='browser'"
+                "invalid_argument", "profile applies to mode='tls'; the browser mode is always Chromium"
             )
         actions = check_actions(actions)
+        site = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+        if fresh_session:
+            _cookies.pop(site, None)
         raw = shot = None
         async with http_session(timeout) as plain:
             robots = Robots(plain) if robots_on(respect_robots) else None
             if robots:
                 await check_robots(robots, url)
             if mode == "tls":
-                async with http_session(timeout, impersonate="chrome") as session:
+                async with http_session(timeout, impersonate=profile) as session:
                     r = await get(session, url, headers=headers)
                 status, final_url, body, ctype, raw = r.status, r.url, _text(r), content_type(r), r.body
             else:
                 status, final_url, body, ctype, shot = await render_page(
-                    url, timeout, wait_selector, actions, headers, screenshot
+                    url,
+                    timeout,
+                    wait_selector,
+                    actions,
+                    headers,
+                    screenshot,
+                    fresh=fresh_session,
+                    block_resources=block_resources,
+                    locale=locale,
+                    timezone_id=timezone_id,
                 )
             if robots:
                 await check_robots(robots, url, final_url)

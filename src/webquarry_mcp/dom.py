@@ -244,9 +244,139 @@ def clean(root: etree._Element, sanitize: bool) -> etree._Element:
     return root
 
 
+# --- main content --------------------------------------------------------------------------
+# Scoring for pages without <main> or <article>, after Mozilla's Readability: running text gives
+# points to the elements around it, and id/class names raise or lower them.
+TEXT_BLOCKS = ("p", "pre", "blockquote", "li", "td", "dd", "dt", "figcaption")
+BLOCKISH = {
+    "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt", "fieldset", "figcaption",
+    "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "li", "main", "nav",
+    "ol", "p", "pre", "section", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
+}  # fmt: skip
+_POSITIVE_ID = re.compile(r"article|body|content|entry|main|page|post|text|blog|story", re.IGNORECASE)
+_NEGATIVE_ID = re.compile(
+    r"banner|combx|comment|com-|contact|foot|footer|masthead|media|meta|outbrain|promo|related|"
+    r"scroll|shoutbox|sidebar|sponsor|shopping|tags|tool|widget",
+    re.IGNORECASE,
+)
+# Words in an id or class name that mark boilerplate. They are matched as whole words ("site-nav",
+# "mainMenu"), so "shareholders" is not taken for a share bar.
+_NOISE_WORDS = frozenset(
+    (
+        "sidebar related promo sponsor sponsored advert ads advertisement share sharing social comment "
+        "comments footer foot copyright banner nav navbar navigation menu submenu breadcrumb breadcrumbs"
+    ).split()
+)
+_NAME_PARTS = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+")
+
+
+def _named_like_noise(el: etree._Element) -> bool:
+    for value in (el.get("id", ""), el.get("class", "")):
+        if _NOISE_WORDS.intersection(p.lower() for p in _NAME_PARTS.findall(value)):
+            return True
+    return False
+
+
+def _link_density(el: etree._Element) -> float:
+    """Share of an element's text that sits inside links. Menus and link lists are close to 1."""
+    n = len(text(el))
+    return sum(len(text(a)) for a in el.iter("a")) / n if n else 0.0
+
+
+def _text_scores(body: etree._Element) -> dict:
+    """Points per element: each block of running text credits its parent fully, the grandparent
+    with half, the great-grandparent with a quarter."""
+    scores: dict = {}
+    for el in body.iter(*TEXT_BLOCKS, "div"):
+        # Text inside a menu, sidebar, banner or footer does not say where the article is.
+        if any(a.tag in ("nav", "aside", "header", "footer") for a in el.iterancestors()):
+            continue
+        n = len(text(el))
+        # A <div> counts only when it is a paragraph of its own: long text, no block elements inside.
+        if n < 25 or (el.tag == "div" and (n < 80 or any(c.tag in BLOCKISH for c in el))):
+            continue
+        weight, node = 1.0, el.getparent()
+        while node is not None and node is not body and weight >= 0.25:
+            scores[node] = scores.get(node, 0.0) + n * weight
+            weight, node = weight / 2, node.getparent()
+    return scores
+
+
+def _rank(scores: dict, node: etree._Element) -> float:
+    name = f"{node.get('id', '')} {node.get('class', '')}"
+    score = scores[node] * (1.5 if _POSITIVE_ID.search(name) else 1)
+    return score * 0.3 if _NEGATIVE_ID.search(name) else score
+
+
+def _drop_noise(el: etree._Element) -> None:
+    """Drop named sidebars, related-link boxes, share buttons and the like, when they hold less than
+    a quarter of the text: they are boilerplate inside the content container."""
+    size = len(text(el))
+    for node in css(el, "[id], [class]"):
+        if node.getparent() is not None and _named_like_noise(node) and len(text(node)) <= 0.25 * size:
+            _drop([node])
+
+
+def _widen(best: etree._Element, body: etree._Element, scores: dict) -> etree._Element:
+    """Move up to the surrounding wrapper so that what belongs with `best` is kept too: a title, a
+    byline, intro paragraphs. The boilerplate next to it is dropped instead: named sidebars, menus
+    (short text, mostly links) and small boxes of their own. A wrapper that holds more other text
+    than half of `best` (a large unnamed sidebar) is not entered."""
+    top_score = scores[best]
+    for _ in range(3):
+        parent = best.getparent()
+        if parent is None or parent is body:
+            break
+        size, kept, boiler = len(text(best)), 0, []
+        for s in parent:
+            if s is best or not isinstance(s.tag, str):
+                continue
+            n = len(text(s))
+            if _named_like_noise(s):
+                boiler.append(s)
+            elif n < 25:
+                if _link_density(s) >= 0.5:
+                    boiler.append(s)
+                else:
+                    kept += n
+            elif s.tag not in ("p", "pre", "blockquote", "ul", "ol", "table", "figure") and (
+                scores.get(s, 0) < 0.2 * top_score
+            ):
+                boiler.append(s)
+            else:
+                kept += n
+        if kept > 0.5 * size:
+            break
+        _drop(boiler)
+        best = parent
+    return best
+
+
+def _densest(body: etree._Element, total: int) -> etree._Element | None:
+    """The element that holds most of the page's running text, or None when no element stands out
+    (a page with almost no text, or whose text is spread over the whole body)."""
+    scores = _text_scores(body)
+    if not scores:
+        return None
+    best = _widen(max(scores, key=lambda node: _rank(scores, node)), body, scores)
+    if best is body or len(text(best)) < 0.4 * total:
+        return None
+    return best
+
+
+def _drop_chrome(el: etree._Element) -> None:
+    """Drop navigation, banners, footers and sidebars. The <header> of an <article> stays: it holds
+    the title and the byline."""
+    for node in css(el, MAIN_DROP):
+        if node.tag in ("header", "footer") and any(a.tag == "article" for a in node.iterancestors()):
+            continue
+        _drop([node])
+
+
 def main_content(root: etree._Element) -> etree._Element:
-    """The page's main content: <main>/[role=main], else a single <article>, else <body> without
-    navigation, header, footer, sidebars and forms. Falls back when the candidate is nearly empty."""
+    """The page's main content: <main>/[role=main], else a single <article>, else the element that
+    holds most of the running text, else <body> without navigation, header, footer and sidebars.
+    A candidate with less than a quarter of the page's text is not used."""
     body = root.find("body")
     body = body if body is not None else root
     total = len(text(body))
@@ -254,9 +384,13 @@ def main_content(root: etree._Element) -> etree._Element:
         articles if len(articles := css(body, "article")) == 1 else []
     )
     if candidates and len(text(candidates[0])) >= 0.25 * total:
-        return candidates[0]
-    _drop(css(body, MAIN_DROP))
-    return body
+        chosen = candidates[0]
+    else:
+        densest = _densest(body, total)
+        chosen = densest if densest is not None else body
+    _drop_chrome(chosen)
+    _drop_noise(chosen)
+    return chosen
 
 
 def to_html(el: etree._Element) -> str:

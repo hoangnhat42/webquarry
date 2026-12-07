@@ -5,7 +5,7 @@ description: Read a web page (or a short list of pages, a PDF or an RSS feed) as
 
 # web-scrape
 
-`scrape` fetches **one** URL with a plain HTTP request (honest `webquarry` User-Agent, no JavaScript) and returns Markdown, metadata and links. It also reads PDFs (text layer only) and RSS/Atom feeds (as a list of entries). `batch_scrape` does the same for up to 50 known URLs in one call.
+`scrape` fetches **one** URL with a plain HTTP request (honest `webquarry` User-Agent, no JavaScript) and returns Markdown, metadata and links. It also reads PDFs (text layer only), Word documents (DOCX: paragraphs, headings and tables) and RSS/Atom feeds (as a list of entries). `batch_scrape` does the same for up to 50 known URLs in one call.
 
 ## When to use
 

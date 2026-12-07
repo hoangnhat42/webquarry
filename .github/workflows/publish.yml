@@ -1,0 +1,30 @@
+name: Publish to PyPI
+
+# Runs when a v* tag is pushed. It publishes with PyPI Trusted Publishing (an OIDC token), so no
+# PyPI password or API token is stored in GitHub.
+#
+# One-time setup on PyPI, by the account that owns the project: Publishing -> Add pending publisher
+# -> PyPI project name "webquarry-mcp", owner "hoangnhat42", repository "webquarry",
+# workflow "publish.yml", environment "pypi".
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write  # the OIDC token PyPI verifies
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: uv build
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@release/v1

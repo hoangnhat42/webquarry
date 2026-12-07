@@ -1,5 +1,7 @@
 """Every tool called through a real MCP client: in-process, and over stdio."""
 
+import asyncio
+import json
 import os
 import shutil
 import sys
@@ -67,6 +69,13 @@ async def exercise_all_tools(client, site):
     assert [x.get("title") for x in r["results"]] == ["P1", "P2", None] and r["error_count"] == 1
 
     r = await call(client, "crawl", {"start_url": site.url("/"), "max_pages": 2})
+    assert r["queued"] == 1 and r["resume_hint"]  # one product page was left for a resumed call
+    again = await call(
+        client,
+        "crawl",
+        {"start_url": site.url("/"), "output_dir": r["output_dir"], "resume": True, "max_pages": 5},
+    )
+    assert again["resumed"] and again["pages_fetched"] == 3 and again["queued"] == 0
     page = await call(client, "read_saved", {"path": r["output_dir"] + "/pages/00001.md"})
     assert "# Shop" in page["content"] and page["next_offset"] is None
     listing = await call(client, "read_saved", {"path": "crawls"})
@@ -177,3 +186,31 @@ def test_request_log_is_quiet_by_default(tmp_path, site):
             [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60
         )
         assert ("GET " in out.stderr) is expect, out.stderr
+
+
+def _definition_chars() -> int:
+    """What the tool definitions cost in the agent's context: names, descriptions and schemas."""
+    tools = asyncio.run(server.list_tools())
+    return sum(
+        len(t.name)
+        + len(t.description or "")
+        + len(json.dumps(t.model_dump(by_alias=True, exclude_none=True)["inputSchema"]))
+        for t in tools
+    )
+
+
+def test_tool_definitions_stay_small():
+    """Every session loads the tool definitions into the agent's context. 0.3.1 used 16,762
+    characters for fewer options; keep the total below 15,000."""
+    assert _definition_chars() < 15_000
+
+
+def test_new_options_are_in_the_tool_schemas():
+    from webquarry_mcp.stealth import PROFILES
+
+    tools = {t.name: t.input_schema["properties"] for t in asyncio.run(server.list_tools())}
+    assert {"resume", "timeout"} <= set(tools["crawl"])
+    assert {"profile", "fresh_session", "block_resources", "locale", "timezone_id"} <= set(
+        tools["stealth_fetch"]
+    )
+    assert set(tools["stealth_fetch"]["profile"]["enum"]) == set(PROFILES)

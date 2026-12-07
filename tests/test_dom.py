@@ -132,3 +132,68 @@ def test_bare_table_rows_get_tbody():
         "<table><thead><tr><th>h</th></tr></thead><tr><td>1</td></tr><tr><td>2</td></tr></table>"
     )
     assert len(dom.css(root, "table > tbody > tr")) == 2 and len(dom.css(root, "thead > tr")) == 1
+
+
+PARAGRAPHS = "".join(
+    f"<p>This is paragraph {i} of the real article body, long enough to count as running text.</p>"
+    for i in range(12)
+)
+MENU = '<div class="topbar"><a href="/">Home</a> <a href="/a">About</a> <a href="/b">Blog</a></div>'
+
+
+def main_text(html: str) -> str:
+    return dom.text(dom.main_content(dom.parse(html)))
+
+
+def test_main_content_finds_the_text_on_a_page_without_semantic_tags():
+    """No <main> or <article>: the element with most of the running text wins. Menus, small side
+    boxes and footers next to it are dropped."""
+    page = (
+        f"<body><div id='page'>{MENU}<div class='wrap'><div class='col-left'>{PARAGRAPHS}</div>"
+        '<div class="col-right"><p>' + "Related teaser text " * 6 + "</p></div></div>"
+        "<div class='foot'>Copyright</div></div></body>"
+    )
+    picked = main_text(page)
+    assert picked.count("paragraph") == 12
+    assert not any(noise in picked for noise in ("Home", "Related", "Copyright"))
+
+
+def test_main_content_keeps_the_title_and_byline_beside_the_text():
+    page = (
+        "<body><div class='wrap'><h1>Page title</h1><div class='meta'>By Alice</div>"
+        f"<div class='entry'>{PARAGRAPHS}</div></div></body>"
+    )
+    picked = main_text(page)
+    assert "Page title" in picked and "By Alice" in picked and picked.count("paragraph") == 12
+
+
+def test_main_content_leaves_a_named_sidebar_out():
+    page = (
+        f"<body><div id='page'>{MENU}<div id='content'>{PARAGRAPHS}</div>"
+        f"<div id='sidebar'>{PARAGRAPHS}</div></div></body>"
+    )
+    assert main_text(page).count("paragraph") == 12
+
+
+def test_main_content_keeps_the_header_of_an_article():
+    root = dom.parse(
+        f"<body><main><article><header><h1>My Title</h1><p>By Alice</p></header>{PARAGRAPHS}</article>"
+        "<nav>MENU</nav></main></body>"
+    )
+    picked = dom.text(dom.main_content(root))
+    assert "My Title" in picked and "By Alice" in picked and "MENU" not in picked
+
+
+def test_main_content_cuts_nothing_when_the_text_is_spread_over_the_body():
+    picked = main_text(f"<body>{PARAGRAPHS}<p>A last loose sentence.</p></body>")
+    assert picked.count("paragraph") == 12 and "A last loose sentence." in picked
+
+
+def test_noise_names_match_whole_words_only():
+    """A class is boilerplate by its whole words: "site-nav" and "mainMenu" are, "shareholders" is not."""
+    root = dom.parse(
+        '<body><div id="site-nav"></div><div class="mainMenu"></div><p class="shareholders"></p></body>'
+    )
+    yes, yes2, no = root.iter("div", "div", "p")
+    assert dom._named_like_noise(yes) and dom._named_like_noise(yes2)
+    assert not dom._named_like_noise(no)

@@ -112,3 +112,35 @@ def fresh_robots_cache():
     fetch._robots_cache.clear()
     yield
     fetch._robots_cache.clear()
+
+
+@pytest.fixture
+def docx() -> bytes:
+    """A small DOCX: a heading whose style id is localised, a paragraph, a one-row table, and a title."""
+    import io
+    import zipfile
+
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(
+            "word/styles.xml",
+            f'<w:styles xmlns:w="{w}"><w:style w:styleId="berschrift1"><w:name w:val="heading 1"/>'
+            '</w:style><w:style w:styleId="Heading2"><w:name w:val="heading 2"/></w:style></w:styles>',
+        )
+        z.writestr(
+            "word/document.xml",
+            f'<w:document xmlns:w="{w}"><w:body>'
+            '<w:p><w:pPr><w:pStyle w:val="berschrift1"/></w:pPr><w:r><w:t>Report</w:t></w:r></w:p>'
+            "<w:p><w:r><w:t>First paragraph.</w:t></w:r></w:p>"
+            "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc>"
+            "<w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+            "<w:p><w:r><w:t>After the table.</w:t></w:r></w:p>"
+            "</w:body></w:document>",
+        )
+        z.writestr(
+            "docProps/core.xml",
+            '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"'
+            ' xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Quarterly</dc:title></cp:coreProperties>',
+        )
+    return buf.getvalue()
