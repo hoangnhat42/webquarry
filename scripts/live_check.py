@@ -15,8 +15,12 @@ from webquarry_mcp.crawl import crawl
 from webquarry_mcp.stealth import close_browsers, stealth_fetch
 
 
+def sannysoft_failures(html: str) -> list[str]:
+    return re.findall(r'<tr>\s*<td[^>]*>([^<]+)</td>\s*<td[^>]*class="[^"]*failed', html)
+
+
 def sannysoft(html: str) -> bool:
-    return len(re.findall(r'<td[^>]*class="[^"]*failed', html)) == 0
+    return not sannysoft_failures(html) and len(re.findall(r'<td[^>]*class="[^"]*failed', html)) == 0
 
 
 def bypassed(html: str) -> bool:
@@ -40,6 +44,10 @@ async def main() -> int:
         passed = r["error"] is None and ok(r.get("html", ""))
         failed += not passed
         note = r["error"]["code"] if r["error"] else ""
+        if not passed and ok is sannysoft:
+            failures = sannysoft_failures(r.get("html", ""))
+            cells = len(re.findall(r'<td[^>]*class="[^"]*failed', r.get("html", "")))
+            note = f"{cells} failed cells: {', '.join(f.strip() for f in failures)[:200]}"
         rows.append(f"| {name} | {'pass' if passed else 'FAIL'} | {time.monotonic() - t:.1f} s | {note} |")
     await close_browsers()
     r = await crawl("https://python.org/", max_pages=5, max_depth=1)
