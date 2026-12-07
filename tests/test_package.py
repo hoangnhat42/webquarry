@@ -2,7 +2,7 @@ import webquarry_mcp
 
 
 def test_version():
-    assert webquarry_mcp.__version__ == "0.3.0"
+    assert webquarry_mcp.__version__ == "0.3.1"
 
 
 def test_manifest_matches_package():

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 (2026-12-07)
+
+- Request logs were printed to stderr at INFO even though the default is WARNING: the MCP SDK configures the root logger itself. webquarry's logger now gets `WEBQUARRY_LOG_LEVEL` explicitly.
+- The weekly live check names failed bot checks and treats the two results expected on GitHub runners (Cloudflare blocking datacenter IPs, SwiftShader WebGL) as known.
+
 ## 0.3.0 (2026-12-07)
 
 Fixes the limitations found in a full audit (most of them measured on real sites), and adds the missing features agents asked for most.

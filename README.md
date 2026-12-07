@@ -12,7 +12,7 @@
 
 It runs as one local process over stdio (or Streamable HTTP with a token). It calls no paid service and needs no API key. It respects robots.txt by default.
 
-> Status: alpha (0.3.0). Not yet published to PyPI; install from GitHub as shown below. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+> Status: alpha (0.3.1). Not yet published to PyPI; install from GitHub as shown below. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 

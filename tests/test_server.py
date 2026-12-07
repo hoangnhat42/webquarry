@@ -161,3 +161,19 @@ def test_http_transport_requires_a_bearer_token(tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def test_request_log_is_quiet_by_default(tmp_path, site):
+    import subprocess
+
+    site.add("/", "<p>hi</p>")
+    code = (
+        "import asyncio\nfrom webquarry_mcp import server, fetch\nserver.configure_logging()\n"
+        f"asyncio.run(fetch.scrape('{site.url('/')}', respect_robots=False))\n"
+    )
+    for level, expect in (("", False), ("INFO", True)):
+        env = {**os.environ, "WEBQUARRY_HOME": str(tmp_path), "WEBQUARRY_LOG_LEVEL": level or "WARNING"}
+        out = subprocess.run(
+            [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60
+        )
+        assert ("GET " in out.stderr) is expect, out.stderr

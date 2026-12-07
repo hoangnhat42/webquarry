@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "webquarry-mcp"
-version = "0.3.0"
+version = "0.3.1"
 description = "MCP server that lets AI agents scrape, crawl, map and adaptively extract web data."
 readme = "README.md"
 license = "MIT"

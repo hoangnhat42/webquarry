@@ -374,17 +374,20 @@ def _bearer_auth(app, token: str):
     return wrapped
 
 
+def configure_logging() -> None:
+    """Request logs go to stderr at WEBQUARRY_LOG_LEVEL (default WARNING, i.e. quiet). The MCP SDK
+    configures the root logger itself, so webquarry's own logger gets its level explicitly."""
+    logging.basicConfig(stream=sys.stderr, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.getLogger("webquarry").setLevel(os.environ.get("WEBQUARRY_LOG_LEVEL", "WARNING").upper())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="webquarry-mcp", description="webquarry MCP server")
     parser.add_argument("--http", action="store_true", help="Serve Streamable HTTP instead of stdio")
     parser.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="HTTP port (default 8765)")
     args = parser.parse_args()
-    logging.basicConfig(
-        stream=sys.stderr,
-        level=os.environ.get("WEBQUARRY_LOG_LEVEL", "WARNING").upper(),
-        format="%(asctime)s %(name)s %(levelname)s %(message)s",
-    )
+    configure_logging()
     _prune_page_cache()
     if not args.http:
         server.run()
